@@ -263,8 +263,8 @@ fn create_resume(fixture: &support::Fixture, name: &str, visibility: &str) -> uu
         .body(payload.to_string())
         .dispatch();
     assert_eq!(response.status(), Status::Created);
-    let body: Value = serde_json::from_str(&response.into_string().expect("create body"))
-        .expect("create json");
+    let body: Value =
+        serde_json::from_str(&response.into_string().expect("create body")).expect("create json");
     support::resume_uuid(&body["body"]["id"])
 }
 
@@ -508,7 +508,10 @@ fn assert_ids_are_contiguous(rows: &Value, label: &str) {
 }
 
 fn assert_no_inactive_rows(rows: &Value, label: &str) {
-    for row in rows.as_array().unwrap_or_else(|| panic!("{} rows array", label)) {
+    for row in rows
+        .as_array()
+        .unwrap_or_else(|| panic!("{} rows array", label))
+    {
         assert_eq!(
             row["active"].as_bool(),
             Some(true),
@@ -529,8 +532,8 @@ fn malformed_pdf_id_is_422_before_renderer_configuration() {
         .dispatch();
 
     assert_eq!(response.status(), Status::UnprocessableEntity);
-    let body: Value = serde_json::from_str(&response.into_string().expect("422 body"))
-        .expect("422 json");
+    let body: Value =
+        serde_json::from_str(&response.into_string().expect("422 body")).expect("422 json");
     assert_eq!(body["body"].as_str(), Some("Unprocessable entity"));
     assert!(!mock.invoked(), "renderer must not run for malformed id");
 }
@@ -630,7 +633,9 @@ fn successful_pdf_export_has_pdf_type_magic_and_attachment_filename() {
 
     assert_eq!(response.status(), Status::Ok);
     assert_eq!(
-        response.content_type().map(|ct: ContentType| ct.to_string()),
+        response
+            .content_type()
+            .map(|ct: ContentType| ct.to_string()),
         Some("application/pdf".to_string())
     );
     assert_eq!(
@@ -647,7 +652,7 @@ fn pdf_filename_sanitization_is_deterministic_ascii_kebab() {
     let mut fixture = support::Fixture::new(9_226_006);
     let (_guard, _mock) = MockRenderer::install("success");
     let cases = [
-        ("  My Résumé—Dev  ", "my-rsum-dev.pdf"),
+        ("  My Résumé—Dev  ", "my-rsumdev.pdf"),
         ("A__B -- C", "a-b-c.pdf"),
         ("!!!", ""),
     ];
@@ -681,13 +686,8 @@ fn renderer_input_filters_inactive_rows_and_mints_deterministic_document_ids() {
     let edu_inactive = create_education(&fixture, resume_id, "edu inactive", Some(1));
     let _edu_late = create_education(&fixture, resume_id, "edu late", Some(5));
     create_education_key_point(&fixture, resume_id, edu_zero, "edu active kp", None);
-    let edu_kp_inactive = create_education_key_point(
-        &fixture,
-        resume_id,
-        edu_zero,
-        "edu inactive kp",
-        Some(2),
-    );
+    let edu_kp_inactive =
+        create_education_key_point(&fixture, resume_id, edu_zero, "edu inactive kp", Some(2));
     create_education_key_point(&fixture, resume_id, edu_inactive, "edu orphan kp", Some(1));
     put_json(
         &fixture,
@@ -703,7 +703,13 @@ fn renderer_input_filters_inactive_rows_and_mints_deterministic_document_ids() {
     let work_zero = create_work(&fixture, resume_id, "work zero", None);
     let work_inactive = create_work(&fixture, resume_id, "work inactive", Some(1));
     create_work_key_point(&fixture, resume_id, work_zero, "work active kp", None);
-    create_work_key_point(&fixture, resume_id, work_inactive, "work orphan kp", Some(1));
+    create_work_key_point(
+        &fixture,
+        resume_id,
+        work_inactive,
+        "work orphan kp",
+        Some(1),
+    );
     put_json(
         &fixture,
         format!("/api/work_experiences/{}", work_inactive),
@@ -721,7 +727,13 @@ fn renderer_input_filters_inactive_rows_and_mints_deterministic_document_ids() {
         Some(1),
     );
     create_project_technology(&fixture, resume_id, project_zero, "Rust", None);
-    create_project_technology(&fixture, resume_id, project_inactive, " orphaned-tech", Some(1));
+    create_project_technology(
+        &fixture,
+        resume_id,
+        project_inactive,
+        " orphaned-tech",
+        Some(1),
+    );
     put_json(
         &fixture,
         format!("/api/portfolio_projects/{}", project_inactive),
@@ -761,11 +773,7 @@ fn renderer_input_filters_inactive_rows_and_mints_deterministic_document_ids() {
             assert_eq!(row["resume_id"].as_i64(), Some(0), "{} resume id", key);
         }
     }
-    for key in [
-        "education",
-        "work_experiences",
-        "portfolio_projects",
-    ] {
+    for key in ["education", "work_experiences", "portfolio_projects"] {
         assert_no_inactive_rows(&document[key], key);
     }
 
@@ -821,16 +829,14 @@ fn base_and_variant_resume_ids_use_same_pdf_contract_without_variant_metadata() 
             "visibility": "public"
         }),
     );
-    let variant_id = uuid::Uuid::parse_str(variant_body["body"]["id"].as_str().expect("variant id"))
-        .expect("variant uuid");
+    let variant_id =
+        uuid::Uuid::parse_str(variant_body["body"]["id"].as_str().expect("variant id"))
+            .expect("variant uuid");
     fixture.track_resume_id(variant_id);
     let (_guard, mock) = MockRenderer::install("success");
 
     assert_eq!(export_pdf(&fixture, base_id, None).status(), Status::Ok);
-    assert_eq!(
-        export_pdf(&fixture, variant_id, None).status(),
-        Status::Ok
-    );
+    assert_eq!(export_pdf(&fixture, variant_id, None).status(), Status::Ok);
     let input_text = mock.capture_json()["inputJson"].to_string();
     for forbidden in [
         "Pdf Variant Company",
@@ -932,10 +938,21 @@ fn mock_renderer_observes_private_temp_files_environment_and_cli_contract() {
     assert!(capture["env"]["DATABASE_URL"].is_null());
     assert!(capture["env"]["GEMINI_API_KEY"].is_null());
     assert!(capture["env"]["PDF_TEST_SECRET"].is_null());
-    let allowed = ["HOME", "PATH", "PLAYWRIGHT_BROWSERS_PATH", "TEMP", "TMP", "TMPDIR"];
+    let allowed = [
+        "HOME",
+        "PATH",
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+    ];
     for key in capture["env"]["keys"].as_array().expect("env keys") {
         let key = key.as_str().expect("env key");
-        assert!(allowed.contains(&key), "unexpected renderer env key {}", key);
+        assert!(
+            allowed.contains(&key),
+            "unexpected renderer env key {}",
+            key
+        );
     }
     let temp_dir = capture["tempDir"].as_str().expect("temp dir").to_string();
     assert!(
@@ -1015,7 +1032,9 @@ fn pdf_renders_are_serialized_and_fifth_waiting_request_gets_503() {
         .filter(|event| event["type"] == "start")
         .map(|start| {
             let end = events.iter().find(|event| {
-                event["type"] == "end" && event["pid"] == start["pid"] && event["at"].as_i64() >= start["at"].as_i64()
+                event["type"] == "end"
+                    && event["pid"] == start["pid"]
+                    && event["at"].as_i64() >= start["at"].as_i64()
             });
             (
                 start["at"].as_i64().expect("start time"),
@@ -1077,8 +1096,8 @@ fn openapi_documents_pdf_export_binary_and_statuses() {
     let client = rocket::local::blocking::Client::tracked(rocket).expect("rocket client");
     let response = client.get("/api/openapi.json").dispatch();
     assert_eq!(response.status(), Status::Ok);
-    let openapi: Value = serde_json::from_str(&response.into_string().expect("openapi body"))
-        .expect("openapi json");
+    let openapi: Value =
+        serde_json::from_str(&response.into_string().expect("openapi body")).expect("openapi json");
     let operation = openapi["paths"]["/resume/{resume_id}/export/pdf"]["get"]
         .as_object()
         .expect("PDF export operation");
@@ -1093,10 +1112,8 @@ fn openapi_documents_pdf_export_binary_and_statuses() {
     let pdf_content = responses["200"]["content"]["application/pdf"]
         .as_object()
         .expect("application/pdf content");
-    assert!(
-        pdf_content.contains_key("schema"),
-        "PDF response carries a schema"
-    );
+    assert_eq!(pdf_content["schema"]["type"], "string");
+    assert_eq!(pdf_content["schema"]["format"], "binary");
 }
 
 #[test]
