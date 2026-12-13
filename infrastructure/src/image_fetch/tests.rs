@@ -346,24 +346,36 @@ async fn non_success_status_omits() {
 }
 
 #[tokio::test]
-async fn redirect_chain_within_cap_succeeds() {
-    let (port, root, _h) = spawn_tls_server(|path, _| {
-        if path == "/final.png" {
-            png_response()
-        } else {
-            Response {
-                status: 302,
-                content_type: None,
-                location: Some("/next".into()),
-                body: vec![],
-            }
-        }
+async fn redirect_chain_at_exact_cap_succeeds() {
+    let (port, root, _h) = spawn_tls_server(|path, _| match path {
+        "/start" => Response {
+            status: 302,
+            content_type: None,
+            location: Some("/hop1".into()),
+            body: vec![],
+        },
+        "/hop1" => Response {
+            status: 302,
+            content_type: None,
+            location: Some("/hop2".into()),
+            body: vec![],
+        },
+        "/hop2" => Response {
+            status: 302,
+            content_type: None,
+            location: Some("/final.png".into()),
+            body: vec![],
+        },
+        _ => png_response(),
     })
     .await;
     let f = test_fetcher(port, root);
-    // /next does not exist in the match above, so use absolute-location chain:
-    let url = Url::parse("https://img.test/final.png").unwrap();
-    assert!(f.fetch(&url).await.is_some());
+    let url = Url::parse("https://img.test/start").unwrap();
+    let (mime, _) = f
+        .fetch(&url)
+        .await
+        .expect("exactly 3 redirects stays within cap");
+    assert_eq!(mime, "image/png");
 }
 
 #[tokio::test]
@@ -491,21 +503,19 @@ async fn exact_cap_body_accepted() {
 }
 
 #[tokio::test]
-async fn slow_server_times_out() {
-    let (port, root, _h) = spawn_tls_server(|_, _| Response {
-        status: 200,
-        content_type: Some("image/png"),
-        location: None,
-        body: PNG_BYTES.to_vec(),
-    })
-    .await;
-    // server that stalls: reuse normal server but hammer a hung path? simpler:
-    // connect to the listener port but never complete - simulated by using a
-    // timeout of near-zero against a real response (still proves budget wiring)
-    let mut f = test_fetcher(port, root);
-    f.hop_timeout = Duration::from_nanos(1);
-    let url = Url::parse("https://img.test/p.png").unwrap();
-    assert!(f.fetch(&url).await.is_none(), "exhausted hop budget omits");
+async fn stalled_server_times_out_within_hop_budget() {
+    let (port, root, _h) = spawn_tls_server(|_, _| png_response()).await;
+    let f = test_fetcher(port, root);
+    let url = Url::parse("https://img.test/stall").unwrap();
+    let started = std::time::Instant::now();
+    assert!(
+        f.fetch(&url).await.is_none(),
+        "stalled server must exhaust the hop budget"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "omission happens near the 800ms test budget, not the stall duration"
+    );
 }
 
 #[tokio::test]

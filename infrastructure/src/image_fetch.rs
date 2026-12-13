@@ -15,6 +15,7 @@ use std::time::Duration;
 pub const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_REDIRECTS: u32 = 3;
 pub const DEFAULT_HOP_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 const MEDIA_TYPES: [&str; 3] = ["image/jpeg", "image/png", "image/webp"];
 
@@ -233,7 +234,10 @@ impl<R: Resolver> ImageFetcher<R> {
             log::info!("image fetch omission: userinfo in hop target");
             return None;
         }
-        let host = url.host()?;
+        let Some(host) = url.host() else {
+            log::info!("image fetch omission: hostless hop target");
+            return None;
+        };
 
         // Resolution and admission. IP literals validate identically and
         // connect directly; domain names resolve through the seam with
@@ -256,7 +260,10 @@ impl<R: Resolver> ImageFetcher<R> {
                 vec![SocketAddr::new(ip, 443)]
             }
             url::Host::Domain(domain) => {
-                let addrs = self.resolver.lookup(domain, 443).await.ok()?;
+                let Ok(addrs) = self.resolver.lookup(domain, 443).await else {
+                    log::info!("image fetch omission: resolution error");
+                    return None;
+                };
                 if addrs.is_empty() {
                     log::info!("image fetch omission: empty resolution");
                     return None;
@@ -274,6 +281,7 @@ impl<R: Resolver> ImageFetcher<R> {
         let mut builder = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(CONNECT_TIMEOUT)
             .timeout(self.hop_timeout);
         if let url::Host::Domain(domain) = host {
             builder = builder.resolve_to_addrs(domain, &pinned);
@@ -281,14 +289,20 @@ impl<R: Resolver> ImageFetcher<R> {
         if let Some(cert) = &self.root_cert {
             builder = builder.add_root_certificate(cert.clone());
         }
-        let client = builder.build().ok()?;
+        let Ok(client) = builder.build() else {
+            log::info!("image fetch omission: client construction failed");
+            return None;
+        };
 
-        let response = client
+        let Ok(response) = client
             .get(url.clone())
             .header(ACCEPT_ENCODING, "identity")
             .send()
             .await
-            .ok()?;
+        else {
+            log::info!("image fetch omission: connect/TLS/request failure");
+            return None;
+        };
 
         let status = response.status();
         if status.is_redirection() {
@@ -303,8 +317,18 @@ impl<R: Resolver> ImageFetcher<R> {
                 log::info!("image fetch omission: unsupported redirect status");
                 return None;
             }
-            let location = response.headers().get(LOCATION)?.to_str().ok()?.trim();
-            let next = url.join(location).ok()?;
+            let Some(location) = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok())
+            else {
+                log::info!("image fetch omission: unparseable redirect location");
+                return None;
+            };
+            let Ok(next) = url.join(location.trim()) else {
+                log::info!("image fetch omission: unresolvable redirect target");
+                return None;
+            };
             return Some(Hop::Redirect(next));
         }
         if !status.is_success() {
@@ -313,7 +337,14 @@ impl<R: Resolver> ImageFetcher<R> {
         }
 
         // Media type parsed case-insensitively, parameters stripped (V280).
-        let content_type = response.headers().get(CONTENT_TYPE)?.to_str().ok()?;
+        let Some(content_type) = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+        else {
+            log::info!("image fetch omission: missing or unparseable content type");
+            return None;
+        };
         let mime = content_type.split(';').next()?.trim().to_ascii_lowercase();
         if !MEDIA_TYPES.contains(&mime.as_str()) {
             log::info!("image fetch omission: disallowed media type");
@@ -324,7 +355,10 @@ impl<R: Resolver> ImageFetcher<R> {
         let mut body: Vec<u8> = Vec::new();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.ok()?;
+            let Ok(chunk) = chunk else {
+                log::info!("image fetch omission: stream error mid-transfer");
+                return None;
+            };
             if body.len() + chunk.len() > MAX_IMAGE_BYTES {
                 log::info!("image fetch omission: size cap exceeded");
                 return None;

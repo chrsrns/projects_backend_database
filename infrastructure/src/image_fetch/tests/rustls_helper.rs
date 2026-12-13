@@ -96,6 +96,12 @@ async fn serve_conn<H>(
         })
         .unwrap_or_default();
 
+    if path.starts_with("/stall") {
+        // Simulate a stalled server: TLS completes, response never arrives.
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
+    }
     let resp = handler(path, &host);
 
     let reason = match resp.status {
