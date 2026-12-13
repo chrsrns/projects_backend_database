@@ -28,6 +28,12 @@ pub fn map_application_error(err: ApplicationError) -> Custom<Json<Response<Stri
         ApplicationError::BadRequest(msg) => {
             Custom(Status::BadRequest, Json(Response { body: msg }))
         }
+        ApplicationError::ServiceUnavailable => Custom(
+            Status::ServiceUnavailable,
+            Json(Response {
+                body: "Service unavailable".to_string(),
+            }),
+        ),
         ApplicationError::Internal(msg) => {
             log::error!("Internal server error: {}", msg);
             Custom(
@@ -108,5 +114,12 @@ mod tests {
             map_application_error(ApplicationError::Conflict("Unique violation".to_string()));
         assert_eq!(response.0, Status::Conflict);
         assert_eq!(response.1.0.body, "Unique violation");
+    }
+
+    #[test]
+    fn test_service_unavailable_returns_generic_message() {
+        let response = map_application_error(ApplicationError::ServiceUnavailable);
+        assert_eq!(response.0, Status::ServiceUnavailable);
+        assert_eq!(response.1.0.body, "Service unavailable");
     }
 }

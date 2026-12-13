@@ -14,6 +14,7 @@ pub mod common;
 pub mod markdown_export;
 pub mod markdown_import;
 pub mod pdf_document;
+pub mod pdf_rendering;
 pub mod revision;
 pub mod variant;
 pub mod view;

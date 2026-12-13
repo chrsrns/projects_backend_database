@@ -7,6 +7,7 @@ use std::env;
 use std::sync::OnceLock;
 
 pub mod migrations;
+pub mod pdf_renderer;
 
 pub use migrations::{MIGRATION_LOCK_KEY, MIGRATIONS, run_migrations_once};
 
