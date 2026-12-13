@@ -95,7 +95,7 @@ The resume document contract lives in `shared::resume_document`. `schema_version
 
 ### PDF resume endpoint
 
-- **GET** `/api/resume/{id}/export/pdf` — export a resume as a PDF attachment. Public and unlisted resumes are anonymous; private resumes need owner auth. The route is read-only: it creates no revision, publishes no realtime event, and writes no resume state.
+- **GET** `/api/resume/{id}/export/pdf` — export a resume as a PDF attachment. Public and unlisted resumes are anonymous; private resumes need owner auth. The route is read-only: it creates no revision, publishes no realtime event, and writes no resume state. Optional query params `print_projects` and `print_experiences` (positive integers) cap portfolio projects and work experiences in print output, matching the css-resume print-cap query parameters; invalid values answer `400`. When the resume content exceeds one print page the renderer refuses to clip it and the route answers `422` — retry with tighter print caps.
 
 PDF rendering is delegated to the `css-resume` renderer so the download uses that project's normal print layout rather than a second backend template. Configure `CSS_RESUME_RENDERER_PATH` with the path to `scripts/render-pdf.js` in a schema-v2-capable `css-resume` checkout. Relative paths resolve against the backend process working directory. A missing or invalid path is detected when a PDF request arrives and answers `503`; it does not prevent the API from starting.
 
@@ -107,7 +107,7 @@ npm install
 npx playwright-core install chromium
 ```
 
-The backend invokes `node <CSS_RESUME_RENDERER_PATH> --json <input.json> --out <output.pdf>` once per accepted render. Renderer `exit 69` means the renderer runtime or browser is unavailable and maps to `503`; other render failures map to `500`. The post-spawn render timeout is 60 seconds. One render is in flight at a time with at most 4 waiting requests; a request arriving when those waiting slots are full receives an immediate `503`. Worst-case latency for an accepted request is therefore about 300 seconds.
+The backend invokes `node <CSS_RESUME_RENDERER_PATH> --json <input.json> --out <output.pdf>` once per accepted render, appending `--print-projects N` / `--print-experiences N` only when the caller passed the corresponding cap. Renderer `exit 69` means the renderer runtime or browser is unavailable and maps to `503`; renderer `exit 70` means print layout overflow and maps to `422`; other render failures map to `500`. The post-spawn render timeout is 60 seconds. One render is in flight at a time with at most 4 waiting requests; a request arriving when those waiting slots are full receives an immediate `503`. Worst-case latency for an accepted request is therefore about 300 seconds.
 
 Renderer input is written to a fresh private temporary directory for each invocation. Renderer stdout and stderr are discarded, child-process environment variables are limited to an explicit allowlist, and no auth tokens, database credentials, or API secrets are supplied to the renderer or browser. The renderer network contract allows only its local origin and `data:` URLs. Remote images are blocked and omitted rather than followed, which prevents resume-controlled URLs from becoming backend-side network requests. Output is accepted only when it begins with `%PDF-` and is at most 32 MiB.
 

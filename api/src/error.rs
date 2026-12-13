@@ -28,6 +28,9 @@ pub fn map_application_error(err: ApplicationError) -> Custom<Json<Response<Stri
         ApplicationError::BadRequest(msg) => {
             Custom(Status::BadRequest, Json(Response { body: msg }))
         }
+        ApplicationError::UnprocessableEntity(msg) => {
+            Custom(Status::UnprocessableEntity, Json(Response { body: msg }))
+        }
         ApplicationError::ServiceUnavailable => Custom(
             Status::ServiceUnavailable,
             Json(Response {

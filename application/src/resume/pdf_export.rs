@@ -5,7 +5,7 @@ use crate::error::ApplicationError;
 use crate::resume::pdf_document::{
     load_full_resume_for_pdf, resume_document_envelope_from_full_resume,
 };
-use crate::resume::pdf_rendering::render_serialized_pdf;
+use crate::resume::pdf_rendering::{PdfPrintCaps, render_serialized_pdf};
 
 pub struct PdfExport {
     pub bytes: Vec<u8>,
@@ -18,6 +18,7 @@ pub struct PdfExport {
 pub async fn export_resume_pdf(
     resume_id: Uuid,
     user_id: Option<i32>,
+    print_caps: PdfPrintCaps,
 ) -> Result<PdfExport, ApplicationError> {
     let (envelope, filename) = task::spawn_blocking(move || {
         let full = load_full_resume_for_pdf(resume_id, user_id)?;
@@ -30,7 +31,7 @@ pub async fn export_resume_pdf(
 
     let input_json = serde_json::to_vec(&envelope)
         .map_err(|err| ApplicationError::Internal(format!("PDF document encode failed: {err}")))?;
-    let bytes = render_serialized_pdf(input_json).await?;
+    let bytes = render_serialized_pdf(input_json, print_caps).await?;
     Ok(PdfExport { bytes, filename })
 }
 

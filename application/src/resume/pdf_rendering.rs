@@ -2,6 +2,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use infrastructure::pdf_renderer::{PdfRendererError, render_pdf, validate_renderer_config};
+
+pub use infrastructure::pdf_renderer::PdfPrintCaps;
 use rocket::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use rocket::tokio::task;
 
@@ -13,9 +15,13 @@ const INFLIGHT_RENDER_SLOTS: usize = 1;
 
 /// Serializes schema document bytes through the configured renderer. Config
 /// validation finishes before this request joins the bounded render queue.
-pub async fn render_serialized_pdf(input_json: Vec<u8>) -> Result<Vec<u8>, ApplicationError> {
+pub async fn render_serialized_pdf(
+    input_json: Vec<u8>,
+    print_caps: PdfPrintCaps,
+) -> Result<Vec<u8>, ApplicationError> {
     let renderer_path = validated_renderer_path().await?;
-    render_prevalidated_pdf_with_limiter(renderer_path, input_json, process_limiter()).await
+    render_prevalidated_pdf_with_limiter(renderer_path, input_json, print_caps, process_limiter())
+        .await
 }
 
 async fn validated_renderer_path() -> Result<PathBuf, ApplicationError> {
@@ -40,17 +46,22 @@ async fn validated_renderer_path() -> Result<PathBuf, ApplicationError> {
 async fn render_prevalidated_pdf_with_limiter(
     renderer_path: PathBuf,
     input_json: Vec<u8>,
+    print_caps: PdfPrintCaps,
     limiter: &RenderLimiter,
 ) -> Result<Vec<u8>, ApplicationError> {
     let _permit = limiter.acquire().await?;
-    task::spawn_blocking(move || render_pdf(&renderer_path, &input_json))
+    task::spawn_blocking(move || render_pdf(&renderer_path, &input_json, &print_caps))
         .await
         .map_err(|_| ApplicationError::Internal("PDF renderer worker failed".to_string()))?
         .map_err(map_renderer_error)
 }
 
 fn map_renderer_error(err: PdfRendererError) -> ApplicationError {
-    if err.is_service_unavailable() {
+    if err == PdfRendererError::PrintOverflow {
+        ApplicationError::UnprocessableEntity(
+            "Resume content exceeds one print page; retry with print_projects or print_experiences caps".to_string(),
+        )
+    } else if err.is_service_unavailable() {
         ApplicationError::ServiceUnavailable
     } else {
         ApplicationError::Internal(err.message().to_string())

@@ -8,8 +8,17 @@ use std::time::Duration;
 pub const PDF_RENDER_TIMEOUT: Duration = Duration::from_secs(60);
 pub const MAX_PDF_OUTPUT_BYTES: u64 = 32 * 1024 * 1024;
 
+/// Caller-controlled print caps forwarded to the renderer CLI. Absent caps
+/// omit their flag so renderer defaults apply.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PdfPrintCaps {
+    pub projects: Option<u32>,
+    pub experiences: Option<u32>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PdfRendererError {
+    PrintOverflow,
     RendererConfigUnavailable,
     RendererUnavailable,
     NodeUnavailable,
@@ -37,6 +46,7 @@ impl PdfRendererError {
 
     pub fn message(self) -> &'static str {
         match self {
+            PdfRendererError::PrintOverflow => "PDF renderer print layout overflow",
             PdfRendererError::RendererConfigUnavailable => "PDF renderer configuration unavailable",
             PdfRendererError::RendererUnavailable => "PDF renderer unavailable",
             PdfRendererError::NodeUnavailable => "PDF renderer runtime unavailable",
@@ -71,14 +81,25 @@ pub fn validate_renderer_config(renderer_path: &Path) -> Result<(), PdfRendererE
 }
 
 /// Renders one input document through the configured Node renderer.
-pub fn render_pdf(renderer_path: &Path, input_json: &[u8]) -> Result<Vec<u8>, PdfRendererError> {
+pub fn render_pdf(
+    renderer_path: &Path,
+    input_json: &[u8],
+    print_caps: &PdfPrintCaps,
+) -> Result<Vec<u8>, PdfRendererError> {
     let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    render_pdf_with_timeout_env(renderer_path, input_json, PDF_RENDER_TIMEOUT, &env)
+    render_pdf_with_timeout_env(
+        renderer_path,
+        input_json,
+        print_caps,
+        PDF_RENDER_TIMEOUT,
+        &env,
+    )
 }
 
 fn render_pdf_with_timeout_env(
     renderer_path: &Path,
     input_json: &[u8],
+    print_caps: &PdfPrintCaps,
     timeout: Duration,
     env: &[(OsString, OsString)],
 ) -> Result<Vec<u8>, PdfRendererError> {
@@ -123,7 +144,16 @@ fn render_pdf_with_timeout_env(
             .arg("--json")
             .arg(&input_path)
             .arg("--out")
-            .arg(&output_path)
+            .arg(&output_path);
+        if let Some(projects) = print_caps.projects {
+            command.arg("--print-projects").arg(projects.to_string());
+        }
+        if let Some(experiences) = print_caps.experiences {
+            command
+                .arg("--print-experiences")
+                .arg(experiences.to_string());
+        }
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -161,6 +191,9 @@ fn render_pdf_with_timeout_env(
 
         if status.code() == Some(69) {
             return Err(PdfRendererError::RendererUnavailable);
+        }
+        if status.code() == Some(70) {
+            return Err(PdfRendererError::PrintOverflow);
         }
         if !status.success() {
             return Err(PdfRendererError::NonzeroExit);
@@ -359,7 +392,13 @@ if (mode === 'hang-grandchild') {{
         }
 
         fn render(&self, timeout: Duration) -> Result<Vec<u8>, PdfRendererError> {
-            render_pdf_with_timeout_env(&self.script, b"{\"test\":true}", timeout, &test_env())
+            render_pdf_with_timeout_env(
+                &self.script,
+                b"{\"test\":true}",
+                &PdfPrintCaps::default(),
+                timeout,
+                &test_env(),
+            )
         }
 
         fn render_with_env(
@@ -367,7 +406,13 @@ if (mode === 'hang-grandchild') {{
             timeout: Duration,
             env: &[(OsString, OsString)],
         ) -> Result<Vec<u8>, PdfRendererError> {
-            render_pdf_with_timeout_env(&self.script, b"{\"test\":true}", timeout, env)
+            render_pdf_with_timeout_env(
+                &self.script,
+                b"{\"test\":true}",
+                &PdfPrintCaps::default(),
+                timeout,
+                env,
+            )
         }
 
         fn meta_value(&self, key: &str) -> String {
@@ -570,9 +615,14 @@ if (mode === 'hang-grandchild') {{
         let cwd = std::env::current_dir().expect("cwd");
         let relative = relative_path(&cwd, &absolute);
 
-        let output =
-            render_pdf_with_timeout_env(&relative, b"{}", Duration::from_secs(5), &test_env())
-                .expect("relative renderer path");
+        let output = render_pdf_with_timeout_env(
+            &relative,
+            b"{}",
+            &PdfPrintCaps::default(),
+            Duration::from_secs(5),
+            &test_env(),
+        )
+        .expect("relative renderer path");
 
         assert!(output.starts_with(b"%PDF-"));
     }

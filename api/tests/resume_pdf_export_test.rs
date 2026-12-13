@@ -1250,11 +1250,23 @@ fn openapi_documents_pdf_export_binary_and_statuses() {
         .as_object()
         .expect("PDF export operation");
     let responses = operation["responses"].as_object().expect("responses");
-    for status in ["200", "422", "404", "503", "500"] {
+    for status in ["200", "400", "422", "404", "503", "500"] {
         assert!(
             responses.contains_key(status),
             "missing documented status {}",
             status
+        );
+    }
+    let parameters = operation["parameters"]
+        .as_array()
+        .expect("operation parameters");
+    for cap in ["print_projects", "print_experiences"] {
+        assert!(
+            parameters
+                .iter()
+                .any(|param| param["name"] == cap && param["in"] == "query"),
+            "missing documented query param {}",
+            cap
         );
     }
     let pdf_content = responses["200"]["content"]["application/pdf"]
