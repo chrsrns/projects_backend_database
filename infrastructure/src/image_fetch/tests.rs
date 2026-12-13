@@ -554,3 +554,13 @@ fn production_wiring_uses_strict_validation() {
         "2606:4700:4700::1111".parse::<IpAddr>().unwrap()
     ));
 }
+
+#[test]
+fn encode_data_url_emits_mime_and_base64() {
+    let url = encode_data_url("image/png", &PNG_BYTES);
+    assert!(url.starts_with("data:image/png;base64,"));
+    assert_eq!(
+        url,
+        "data:image/png;base64,iVBORw0KGgo="
+    );
+}
