@@ -57,3 +57,5 @@ where
 {
     conn.transaction::<T, _, _>(|conn| f(conn))
 }
+
+pub mod image_fetch;
