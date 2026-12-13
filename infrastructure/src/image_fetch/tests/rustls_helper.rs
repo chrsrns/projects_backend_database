@@ -21,6 +21,7 @@ pub async fn spawn_tls_server<H>(
 where
     H: Fn(&str, &str) -> Response + Send + Sync + 'static,
 {
+    let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
     let names = vec![
         "img.test".to_string(),
         "multi.test".to_string(),

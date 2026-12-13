@@ -1695,12 +1695,15 @@ dependencies = [
  "diesel",
  "diesel_migrations",
  "dotenvy",
+ "futures-util",
  "libc",
+ "log",
  "rcgen",
  "reqwest",
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "url",
 ]
 
 [[package]]
