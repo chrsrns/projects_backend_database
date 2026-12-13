@@ -91,7 +91,34 @@ Markdown bodies are accepted as `text/markdown` up to 1 MiB (larger payloads get
 - **POST** `/api/resume/convert/markdown` — convert Markdown to a resume document (anonymous, no database access). `200` with `Response<ResumeDocumentEnvelope>`: `{body: {schema_version, generator, document}}`; `400` on invalid Markdown.
 - **GET** `/api/resume/document-schema` — OpenAPI 3.0 components fragment for `ResumeDocument` (anonymous), used by external consumers such as renderers.
 
-The resume document contract lives in `shared::resume_document`. `schema_version` is `1`; it is bumped only on breaking shape changes.
+The resume document contract lives in `shared::resume_document`. `schema_version` is `2`; it is bumped only on breaking shape changes.
+
+### PDF resume endpoint
+
+- **GET** `/api/resume/{id}/export/pdf` — export a resume as a PDF attachment. Public and unlisted resumes are anonymous; private resumes need owner auth. The route is read-only: it creates no revision, publishes no realtime event, and writes no resume state.
+
+PDF rendering is delegated to the `css-resume` renderer so the download uses that project's normal print layout rather than a second backend template. Configure `CSS_RESUME_RENDERER_PATH` with the path to `scripts/render-pdf.js` in a schema-v2-capable `css-resume` checkout. Relative paths resolve against the backend process working directory. A missing or invalid path is detected when a PDF request arrives and answers `503`; it does not prevent the API from starting.
+
+The renderer host needs Node.js and the pinned Playwright Chromium revision:
+
+```bash
+cd /path/to/css-resume
+npm install
+npx playwright-core install chromium
+```
+
+The backend invokes `node <CSS_RESUME_RENDERER_PATH> --json <input.json> --out <output.pdf>` once per accepted render. Renderer `exit 69` means the renderer runtime or browser is unavailable and maps to `503`; other render failures map to `500`. The post-spawn render timeout is 60 seconds. One render is in flight at a time with at most 4 waiting requests; a request arriving when those waiting slots are full receives an immediate `503`. Worst-case latency for an accepted request is therefore about 300 seconds.
+
+Renderer input is written to a fresh private temporary directory for each invocation. Renderer stdout and stderr are discarded, child-process environment variables are limited to an explicit allowlist, and no auth tokens, database credentials, or API secrets are supplied to the renderer or browser. The renderer network contract allows only its local origin and `data:` URLs. Remote images are blocked and omitted rather than followed, which prevents resume-controlled URLs from becoming backend-side network requests. Output is accepted only when it begins with `%PDF-` and is at most 32 MiB.
+
+A conditional smoke test is available when the renderer checkout and pinned Chromium are installed:
+
+```bash
+CSS_RESUME_RENDERER_PATH=/path/to/css-resume/scripts/render-pdf.js \
+  python3 scripts/pdf_renderer_smoke.py
+```
+
+The smoke test exits successfully with an explicit skip message when the renderer or browser runtime is unavailable.
 
 ## Development
 
