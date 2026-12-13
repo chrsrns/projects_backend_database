@@ -199,8 +199,13 @@ mod tests {
         fs::write(&script, "process.exit(2);\n").expect("write failing renderer");
         let limiter = RenderLimiter::new();
 
-        let result =
-            render_prevalidated_pdf_with_limiter(script.clone(), b"{}".to_vec(), &limiter).await;
+        let result = render_prevalidated_pdf_with_limiter(
+            script.clone(),
+            b"{}".to_vec(),
+            PdfPrintCaps::default(),
+            &limiter,
+        )
+        .await;
 
         assert!(matches!(result, Err(ApplicationError::Internal(_))));
         assert_eq!(limiter.waiting.available_permits(), WAITING_RENDER_SLOTS);
