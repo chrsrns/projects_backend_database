@@ -248,9 +248,18 @@ impl MockRenderer {
 }
 
 fn create_resume(fixture: &support::Fixture, name: &str, visibility: &str) -> uuid::Uuid {
+    create_resume_with_image(fixture, name, visibility, Value::Null)
+}
+
+fn create_resume_with_image(
+    fixture: &support::Fixture,
+    name: &str,
+    visibility: &str,
+    profile_image_url: Value,
+) -> uuid::Uuid {
     let payload = serde_json::json!({
         "name": name,
-        "profile_image_url": null,
+        "profile_image_url": profile_image_url,
         "location": "Test Location",
         "email": support::unique_email("pdf.export"),
         "github_url": null,
@@ -1296,4 +1305,123 @@ fn error_response_excludes_renderer_paths_and_resume_input_content() {
     assert!(!body.contains(&renderer_fragment));
     assert!(!body.contains(unique_content));
     assert!(!body.contains("CSS_RESUME_RENDERER_PATH"));
+}
+
+fn captured_profile_image(mock: &MockRenderer) -> Value {
+    let capture = mock.capture_json();
+    capture["inputJson"]["document"]["resume"]["profile_image_url"].clone()
+}
+
+#[test]
+fn relative_profile_image_passes_through_verbatim() {
+    let (_guard, mock) = MockRenderer::install("success");
+    let fixture = support::Fixture::new(9_226_080);
+    let resume_id = create_resume_with_image(
+        &fixture,
+        "Image Resume",
+        "public",
+        Value::String("img/profile.jpg".to_string()),
+    );
+
+    let response = export_pdf(&fixture, resume_id, None);
+    assert_eq!(response.status(), Status::Ok);
+    assert_eq!(
+        captured_profile_image(&mock),
+        Value::String("img/profile.jpg".to_string()),
+        "renderer-relative values reach the renderer verbatim"
+    );
+}
+
+#[test]
+fn data_url_profile_image_passes_through_verbatim() {
+    let (_guard, mock) = MockRenderer::install("success");
+    let fixture = support::Fixture::new(9_226_081);
+    let data = "data:image/png;base64,iVBOR".to_string();
+    let resume_id = create_resume_with_image(
+        &fixture,
+        "Data Image Resume",
+        "public",
+        Value::String(data.clone()),
+    );
+
+    let response = export_pdf(&fixture, resume_id, None);
+    assert_eq!(response.status(), Status::Ok);
+    assert_eq!(captured_profile_image(&mock), Value::String(data));
+}
+
+#[test]
+fn http_profile_image_is_nulled_without_fetch() {
+    let (_guard, mock) = MockRenderer::install("success");
+    let fixture = support::Fixture::new(9_226_082);
+    let resume_id = create_resume_with_image(
+        &fixture,
+        "Http Image Resume",
+        "public",
+        Value::String("http://example.com/x.png".to_string()),
+    );
+
+    let response = export_pdf(&fixture, resume_id, None);
+    assert_eq!(response.status(), Status::Ok);
+    assert_eq!(
+        captured_profile_image(&mock),
+        Value::Null,
+        "http: URLs never reach the renderer or the fetcher"
+    );
+}
+
+#[test]
+fn https_blocked_ip_literal_is_nulled_fast() {
+    let (_guard, mock) = MockRenderer::install("success");
+    let fixture = support::Fixture::new(9_226_083);
+    for (index, url) in [
+        "https://127.0.0.1/x.png",
+        "https://169.254.169.254/latest/meta-data",
+        "https://192.168.1.1/x.png",
+        "https://[::1]/x.png",
+        "https://[64:ff9b::7f00:1]/x.png",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let resume_id = create_resume_with_image(
+            &fixture,
+            &format!("Blocked Image {index}"),
+            "public",
+            Value::String(url.to_string()),
+        );
+        let response = export_pdf(&fixture, resume_id, None);
+        assert_eq!(response.status(), Status::Ok, "{url}");
+        assert_eq!(
+            captured_profile_image(&mock),
+            Value::Null,
+            "blocked literal {url} must be nulled"
+        );
+    }
+}
+
+#[test]
+fn non_web_scheme_profile_image_is_nulled() {
+    let (_guard, mock) = MockRenderer::install("success");
+    let fixture = support::Fixture::new(9_226_084);
+    let resume_id = create_resume_with_image(
+        &fixture,
+        "Scheme Image Resume",
+        "public",
+        Value::String("javascript:alert(1)".to_string()),
+    );
+
+    let response = export_pdf(&fixture, resume_id, None);
+    assert_eq!(response.status(), Status::Ok);
+    assert_eq!(captured_profile_image(&mock), Value::Null);
+}
+
+#[test]
+fn absent_profile_image_stays_null() {
+    let (_guard, mock) = MockRenderer::install("success");
+    let fixture = support::Fixture::new(9_226_085);
+    let resume_id = create_resume(&fixture, "No Image Resume", "public");
+
+    let response = export_pdf(&fixture, resume_id, None);
+    assert_eq!(response.status(), Status::Ok);
+    assert_eq!(captured_profile_image(&mock), Value::Null);
 }

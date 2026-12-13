@@ -5,7 +5,7 @@ use crate::error::ApplicationError;
 use crate::resume::pdf_document::{
     load_full_resume_for_pdf, resume_document_envelope_from_full_resume,
 };
-use crate::resume::pdf_rendering::{PdfPrintCaps, render_serialized_pdf};
+use crate::resume::pdf_rendering::{PdfPrintCaps, render_document_pdf};
 
 pub struct PdfExport {
     pub bytes: Vec<u8>,
@@ -29,9 +29,7 @@ pub async fn export_resume_pdf(
     .await
     .map_err(|_| ApplicationError::Internal("PDF document loader failed".to_string()))??;
 
-    let input_json = serde_json::to_vec(&envelope)
-        .map_err(|err| ApplicationError::Internal(format!("PDF document encode failed: {err}")))?;
-    let bytes = render_serialized_pdf(input_json, print_caps).await?;
+    let bytes = render_document_pdf(envelope, print_caps).await?;
     Ok(PdfExport { bytes, filename })
 }
 

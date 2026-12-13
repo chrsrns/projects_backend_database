@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use infrastructure::image_fetch::{ImageFetcher, classify_profile_image_url, encode_data_url};
 use infrastructure::pdf_renderer::{PdfRendererError, render_pdf, validate_renderer_config};
 
 pub use infrastructure::pdf_renderer::PdfPrintCaps;
@@ -8,20 +9,60 @@ use rocket::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use rocket::tokio::task;
 
 use crate::error::ApplicationError;
+use shared::resume_document::ResumeDocumentEnvelope;
 
 const RENDERER_PATH_ENV: &str = "CSS_RESUME_RENDERER_PATH";
 const WAITING_RENDER_SLOTS: usize = 4;
 const INFLIGHT_RENDER_SLOTS: usize = 1;
 
-/// Serializes schema document bytes through the configured renderer. Config
-/// validation finishes before this request joins the bounded render queue.
-pub async fn render_serialized_pdf(
-    input_json: Vec<u8>,
+/// Renders a schema-v2 envelope, embedding the profile image between
+/// inflight-permit acquisition and input serialization (V285/V289): the
+/// outbound fetch is serialized behind the same permit that bounds renderer
+/// concurrency, so outbound image-fetch concurrency stays 1.
+pub async fn render_document_pdf(
+    envelope: ResumeDocumentEnvelope,
     print_caps: PdfPrintCaps,
 ) -> Result<Vec<u8>, ApplicationError> {
     let renderer_path = validated_renderer_path().await?;
-    render_prevalidated_pdf_with_limiter(renderer_path, input_json, print_caps, process_limiter())
+    render_document_prevalidated(renderer_path, envelope, print_caps, process_limiter()).await
+}
+
+async fn render_document_prevalidated(
+    renderer_path: PathBuf,
+    mut envelope: ResumeDocumentEnvelope,
+    print_caps: PdfPrintCaps,
+    limiter: &RenderLimiter,
+) -> Result<Vec<u8>, ApplicationError> {
+    let _permit = limiter.acquire().await?;
+    embed_profile_image(&mut envelope).await;
+    let input_json = serde_json::to_vec(&envelope)
+        .map_err(|err| ApplicationError::Internal(format!("PDF document encode failed: {err}")))?;
+    task::spawn_blocking(move || render_pdf(&renderer_path, &input_json, &print_caps))
         .await
+        .map_err(|_| ApplicationError::Internal("PDF renderer worker failed".to_string()))?
+        .map_err(map_renderer_error)
+}
+
+/// Applies the disposition matrix (V287): pass-through values reach the
+/// renderer verbatim, fetchable https URLs are fetched and embedded as data
+/// URLs, and anything else — or any fetch failure — is nulled silently.
+async fn embed_profile_image(envelope: &mut ResumeDocumentEnvelope) {
+    let Some(stored) = envelope.document.resume.profile_image_url.clone() else {
+        return;
+    };
+    match classify_profile_image_url(&stored) {
+        infrastructure::image_fetch::ImageDisposition::PassThrough => {}
+        infrastructure::image_fetch::ImageDisposition::Null => {
+            envelope.document.resume.profile_image_url = None;
+        }
+        infrastructure::image_fetch::ImageDisposition::Fetch(url) => {
+            let fetcher = ImageFetcher::production();
+            envelope.document.resume.profile_image_url = match fetcher.fetch(&url).await {
+                Some((mime, bytes)) => Some(encode_data_url(&mime, &bytes)),
+                None => None,
+            };
+        }
+    }
 }
 
 async fn validated_renderer_path() -> Result<PathBuf, ApplicationError> {
@@ -41,19 +82,6 @@ async fn validated_renderer_path() -> Result<PathBuf, ApplicationError> {
         ApplicationError::Internal("PDF renderer configuration worker failed".to_string())
     })?
     .map_err(map_renderer_error)
-}
-
-async fn render_prevalidated_pdf_with_limiter(
-    renderer_path: PathBuf,
-    input_json: Vec<u8>,
-    print_caps: PdfPrintCaps,
-    limiter: &RenderLimiter,
-) -> Result<Vec<u8>, ApplicationError> {
-    let _permit = limiter.acquire().await?;
-    task::spawn_blocking(move || render_pdf(&renderer_path, &input_json, &print_caps))
-        .await
-        .map_err(|_| ApplicationError::Internal("PDF renderer worker failed".to_string()))?
-        .map_err(map_renderer_error)
 }
 
 fn map_renderer_error(err: PdfRendererError) -> ApplicationError {
@@ -130,6 +158,39 @@ mod tests {
         );
     }
 
+
+    fn test_envelope(profile_image_url: Option<&str>) -> ResumeDocumentEnvelope {
+        serde_json::from_value(serde_json::json!({
+            "schema_version": 2,
+            "generator": "projects_backend_database",
+            "document": {
+                "resume": {
+                    "id": 0,
+                    "name": "t",
+                    "profile_image_url": profile_image_url,
+                    "location": null,
+                    "email": "t@example.com",
+                    "github_url": null,
+                    "mobile_number": null,
+                    "executive_summary": null,
+                    "visibility": "public",
+                    "video": null
+                },
+                "education": [],
+                "education_key_points": {},
+                "skills": [],
+                "work_experiences": [],
+                "work_experience_key_points": {},
+                "portfolio_projects": [],
+                "portfolio_key_points": {},
+                "portfolio_technologies": {},
+                "languages": [],
+                "frameworks": {}
+            }
+        }))
+        .expect("test envelope")
+    }
+
     #[tokio::test]
     async fn render_limiter_allows_one_inflight_plus_four_waiting() {
         let limiter = RenderLimiter::new();
@@ -199,9 +260,9 @@ mod tests {
         fs::write(&script, "process.exit(2);\n").expect("write failing renderer");
         let limiter = RenderLimiter::new();
 
-        let result = render_prevalidated_pdf_with_limiter(
+        let result = render_document_prevalidated(
             script.clone(),
-            b"{}".to_vec(),
+            test_envelope(None),
             PdfPrintCaps::default(),
             &limiter,
         )

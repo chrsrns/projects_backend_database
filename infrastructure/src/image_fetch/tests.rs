@@ -516,3 +516,22 @@ async fn explicit_non443_port_omits() {
     let url = Url::parse(&format!("https://img.test:{port}/p.png")).unwrap();
     assert!(f.fetch(&url).await.is_none());
 }
+
+/// Production-wiring proof: the production constructor wires the strict
+/// admission set, system resolution, no injected trust root, and the
+/// spec-pinned hop budget — seams never relax production validation (V284).
+#[test]
+fn production_wiring_uses_strict_validation() {
+    let fetcher = ImageFetcher::production();
+    assert!(fetcher.root_cert.is_none());
+    assert_eq!(fetcher.hop_timeout, DEFAULT_HOP_TIMEOUT);
+    assert_eq!(fetcher.hop_timeout, Duration::from_secs(10));
+    assert!(!(fetcher.admit)(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    assert!(!(fetcher.admit)(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))));
+    assert!(!(fetcher.admit)(IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))));
+    assert!(!(fetcher.admit)(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+    assert!((fetcher.admit)(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
+    assert!((fetcher.admit)(
+        "2606:4700:4700::1111".parse::<IpAddr>().unwrap()
+    ));
+}
