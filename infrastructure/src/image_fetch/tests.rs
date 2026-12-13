@@ -131,7 +131,9 @@ fn blocks_boundary_adjacent_behavior() {
 }
 
 fn v6(s: [u16; 8]) -> IpAddr {
-    IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]))
+    IpAddr::V6(Ipv6Addr::new(
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+    ))
 }
 
 #[test]
@@ -167,7 +169,9 @@ fn decodes_and_revalidates_ipv4_compatible() {
 fn decodes_and_revalidates_nat64_well_known() {
     // 64:ff9b::/96: inner last 32 bits revalidated
     assert!(!ip_admitted("64:ff9b::7f00:1".parse::<IpAddr>().unwrap()));
-    assert!(!ip_admitted("64:ff9b::a9fe:a9fe".parse::<IpAddr>().unwrap()));
+    assert!(!ip_admitted(
+        "64:ff9b::a9fe:a9fe".parse::<IpAddr>().unwrap()
+    ));
     assert!(ip_admitted("64:ff9b::808:808".parse::<IpAddr>().unwrap()));
 }
 
@@ -184,9 +188,7 @@ fn blocks_nat64_rfc8215_and_teredo_wholesale() {
 #[test]
 fn decodes_and_revalidates_6to4() {
     // 2002:7f00:0001:: embeds 127.0.0.1 in bits 16-47
-    assert!(!ip_admitted(
-        "2002:7f00:0001::".parse::<IpAddr>().unwrap()
-    ));
+    assert!(!ip_admitted("2002:7f00:0001::".parse::<IpAddr>().unwrap()));
     // 2002:0808:0808:: embeds 8.8.8.8 - inner public, admitted
     assert!(ip_admitted("2002:0808:0808::".parse::<IpAddr>().unwrap()));
 }
@@ -200,7 +202,9 @@ fn blocks_ipv6_documentation_benchmark_discard() {
 
 #[test]
 fn admits_public_ipv6() {
-    assert!(ip_admitted("2606:4700:4700::1111".parse::<IpAddr>().unwrap()));
+    assert!(ip_admitted(
+        "2606:4700:4700::1111".parse::<IpAddr>().unwrap()
+    ));
     assert!(ip_admitted("2a00:1450:4001::1".parse::<IpAddr>().unwrap()));
 }
 
@@ -239,7 +243,10 @@ impl Resolver for FixedResolver {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), port),
             ],
             "empty.test" => vec![],
-            _ => vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 9, 9, 9)), port)],
+            _ => vec![SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(10, 9, 9, 9)),
+                port,
+            )],
         };
         Ok(pinned)
     }
@@ -528,7 +535,9 @@ fn production_wiring_uses_strict_validation() {
     assert_eq!(fetcher.hop_timeout, Duration::from_secs(10));
     assert!(!(fetcher.admit)(IpAddr::V4(Ipv4Addr::LOCALHOST)));
     assert!(!(fetcher.admit)(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))));
-    assert!(!(fetcher.admit)(IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))));
+    assert!(!(fetcher.admit)(IpAddr::V4(Ipv4Addr::new(
+        169, 254, 169, 254
+    ))));
     assert!(!(fetcher.admit)(IpAddr::V6(Ipv6Addr::LOCALHOST)));
     assert!((fetcher.admit)(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
     assert!((fetcher.admit)(

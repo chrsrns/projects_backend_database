@@ -119,9 +119,10 @@ fn ipv6_admitted(a: Ipv6Addr) -> bool {
             (s[2] & 0xff) as u8,
         ));
     }
-    !(s[0] == 0x2001 && s[1] == 0x0000 // 2001::/32 Teredo — wholesale, encoding unrecoverable
-        || (s[0] == 0x2001 && s[1] == 0xdb8) // documentation
-        || (s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0) // benchmarking 2001:2::/48
+    !(s[0] == 0x2001
+        && (s[1] == 0x0000 // 2001::/32 Teredo — wholesale, encoding unrecoverable
+            || s[1] == 0xdb8 // documentation
+            || (s[1] == 0x0002 && s[2] == 0)) // benchmarking 2001:2::/48
         || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0) // 100::/64 discard-only
         || (s[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
         || (s[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
@@ -313,11 +314,7 @@ impl<R: Resolver> ImageFetcher<R> {
 
         // Media type parsed case-insensitively, parameters stripped (V280).
         let content_type = response.headers().get(CONTENT_TYPE)?.to_str().ok()?;
-        let mime = content_type
-            .split(';')
-            .next()?
-            .trim()
-            .to_ascii_lowercase();
+        let mime = content_type.split(';').next()?.trim().to_ascii_lowercase();
         if !MEDIA_TYPES.contains(&mime.as_str()) {
             log::info!("image fetch omission: disallowed media type");
             return None;

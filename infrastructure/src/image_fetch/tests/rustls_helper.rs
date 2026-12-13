@@ -89,7 +89,11 @@ async fn serve_conn<H>(
     let request_line = lines.next().unwrap_or("");
     let path = request_line.split_whitespace().nth(1).unwrap_or("/");
     let host = lines
-        .find_map(|l| l.to_ascii_lowercase().strip_prefix("host:").map(|v| v.trim().to_string()))
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("host:")
+                .map(|v| v.trim().to_string())
+        })
         .unwrap_or_default();
 
     let resp = handler(path, &host);
@@ -105,7 +109,12 @@ async fn serve_conn<H>(
         500 => "Internal Server Error",
         _ => "X",
     };
-    let mut out = format!("HTTP/1.1 {} {}\r\nconnection: close\r\ncontent-length: {}\r\n", resp.status, reason, resp.body.len());
+    let mut out = format!(
+        "HTTP/1.1 {} {}\r\nconnection: close\r\ncontent-length: {}\r\n",
+        resp.status,
+        reason,
+        resp.body.len()
+    );
     if let Some(ct) = resp.content_type {
         out.push_str(&format!("content-type: {}\r\n", ct));
     }

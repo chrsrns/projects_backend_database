@@ -57,10 +57,10 @@ async fn embed_profile_image(envelope: &mut ResumeDocumentEnvelope) {
         }
         infrastructure::image_fetch::ImageDisposition::Fetch(url) => {
             let fetcher = ImageFetcher::production();
-            envelope.document.resume.profile_image_url = match fetcher.fetch(&url).await {
-                Some((mime, bytes)) => Some(encode_data_url(&mime, &bytes)),
-                None => None,
-            };
+            envelope.document.resume.profile_image_url = fetcher
+                .fetch(&url)
+                .await
+                .map(|(mime, bytes)| encode_data_url(&mime, &bytes));
         }
     }
 }
@@ -157,7 +157,6 @@ mod tests {
             limiter.waiting.available_permits()
         );
     }
-
 
     fn test_envelope(profile_image_url: Option<&str>) -> ResumeDocumentEnvelope {
         serde_json::from_value(serde_json::json!({
