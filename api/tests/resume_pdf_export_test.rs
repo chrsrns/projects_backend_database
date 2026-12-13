@@ -174,6 +174,8 @@ if (mode === 'wait') {{
   setInterval(() => {{}}, 1000);
 }} else if (mode === 'exit69') {{
   process.exit(69);
+}} else if (mode === 'exit70') {{
+  process.exit(70);
 }} else if (mode === 'exit2') {{
   process.exit(2);
 }} else if (mode === 'missing-output') {{
@@ -486,9 +488,18 @@ fn export_pdf<'a>(
     resume_id: uuid::Uuid,
     bearer: Option<&str>,
 ) -> rocket::local::blocking::LocalResponse<'a> {
+    export_pdf_with_query(fixture, resume_id, bearer, "")
+}
+
+fn export_pdf_with_query<'a>(
+    fixture: &'a support::Fixture,
+    resume_id: uuid::Uuid,
+    bearer: Option<&str>,
+    query: &str,
+) -> rocket::local::blocking::LocalResponse<'a> {
     let request = fixture
         .client()
-        .get(format!("/api/resume/{}/export/pdf", resume_id));
+        .get(format!("/api/resume/{}/export/pdf{}", resume_id, query));
     let request = match bearer {
         Some(token) => request.header(support::auth_header(token)),
         None => request,
@@ -1088,6 +1099,143 @@ fn pdf_export_does_not_capture_revision_or_publish_resume_changed() {
         receiver.try_recv().is_err(),
         "PDF export must not publish resume.changed"
     );
+}
+
+#[test]
+fn valid_print_caps_are_forwarded_as_exact_renderer_cli_flags() {
+    let (_guard, mock) = MockRenderer::install("success");
+    let fixture = support::Fixture::new(9_226_050);
+    let resume_id = create_resume(&fixture, "Cap Resume", "public");
+
+    let response = export_pdf_with_query(
+        &fixture,
+        resume_id,
+        None,
+        "?print_projects=3&print_experiences=2",
+    );
+    assert_eq!(response.status(), Status::Ok);
+
+    let capture = mock.capture_json();
+    let argv: Vec<&str> = capture["argv"]
+        .as_array()
+        .expect("argv array")
+        .iter()
+        .map(|value| value.as_str().expect("argv string"))
+        .collect();
+    let projects_pos = argv
+        .iter()
+        .position(|arg| *arg == "--print-projects")
+        .expect("--print-projects present");
+    assert_eq!(argv[projects_pos + 1], "3");
+    let experiences_pos = argv
+        .iter()
+        .position(|arg| *arg == "--print-experiences")
+        .expect("--print-experiences present");
+    assert_eq!(argv[experiences_pos + 1], "2");
+}
+
+#[test]
+fn absent_print_caps_omit_renderer_cli_flags() {
+    let (_guard, mock) = MockRenderer::install("success");
+    let fixture = support::Fixture::new(9_226_051);
+    let resume_id = create_resume(&fixture, "No Cap Resume", "public");
+
+    let response = export_pdf(&fixture, resume_id, None);
+    assert_eq!(response.status(), Status::Ok);
+
+    let capture = mock.capture_json();
+    let argv: Vec<&str> = capture["argv"]
+        .as_array()
+        .expect("argv array")
+        .iter()
+        .map(|value| value.as_str().expect("argv string"))
+        .collect();
+    assert!(
+        !argv.iter().any(|arg| arg.starts_with("--print-")),
+        "no print flags without caller caps: {argv:?}"
+    );
+}
+
+#[test]
+fn partial_print_cap_passes_only_the_present_flag() {
+    let (_guard, mock) = MockRenderer::install("success");
+    let fixture = support::Fixture::new(9_226_052);
+    let resume_id = create_resume(&fixture, "Partial Cap Resume", "public");
+
+    let response = export_pdf_with_query(&fixture, resume_id, None, "?print_projects=5");
+    assert_eq!(response.status(), Status::Ok);
+
+    let capture = mock.capture_json();
+    let argv: Vec<&str> = capture["argv"]
+        .as_array()
+        .expect("argv array")
+        .iter()
+        .map(|value| value.as_str().expect("argv string"))
+        .collect();
+    assert!(argv.iter().any(|arg| *arg == "--print-projects"));
+    assert!(!argv.iter().any(|arg| *arg == "--print-experiences"));
+}
+
+#[test]
+fn invalid_print_caps_return_400_before_access_and_renderer_work() {
+    let (_guard, mock) = MockRenderer::install("success");
+    let fixture = support::Fixture::new(9_226_053);
+    let resume_id = create_resume(&fixture, "Invalid Cap Resume", "public");
+    let missing_id = uuid::Uuid::new_v4();
+
+    for query in [
+        "?print_projects=0",
+        "?print_projects=-1",
+        "?print_projects=abc",
+        "?print_experiences=0",
+        "?print_experiences=-2",
+        "?print_experiences=1.5",
+        "?print_projects=2&print_projects=3",
+        "?print_experiences=1&print_experiences=1",
+    ] {
+        let response = export_pdf_with_query(&fixture, resume_id, None, query);
+        assert_eq!(
+            response.status(),
+            Status::BadRequest,
+            "query {query} must be 400"
+        );
+    }
+
+    let response = export_pdf_with_query(&fixture, missing_id, None, "?print_projects=0");
+    assert_eq!(
+        response.status(),
+        Status::BadRequest,
+        "invalid cap precedes access resolution even for absent resume"
+    );
+
+    assert!(
+        !mock.invoked(),
+        "renderer never invoked for invalid print caps"
+    );
+}
+
+#[test]
+fn renderer_exit70_maps_to_422_with_static_knob_naming_body() {
+    let (_guard, _mock) = MockRenderer::install("exit70");
+    let fixture = support::Fixture::new(9_226_054);
+    let resume_id = create_resume(&fixture, "Overflow Resume", "public");
+
+    let response = export_pdf(&fixture, resume_id, None);
+    assert_eq!(response.status(), Status::UnprocessableEntity);
+    let body = response.into_string().expect("422 body");
+    assert!(
+        body.contains("print_projects"),
+        "422 body names print_projects knob: {body}"
+    );
+    assert!(
+        body.contains("print_experiences"),
+        "422 body names print_experiences knob: {body}"
+    );
+
+    let second = export_pdf(&fixture, resume_id, None);
+    assert_eq!(second.status(), Status::UnprocessableEntity);
+    let second_body = second.into_string().expect("422 body");
+    assert_eq!(body, second_body, "overflow body constant across renders");
 }
 
 #[test]
