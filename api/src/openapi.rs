@@ -74,6 +74,7 @@ impl Modify for ServerAddon {
         crate::revision_handler::revision_diff_handler,
         crate::revision_handler::restore_revision_handler,
         crate::markdown_handler::export_resume_markdown,
+        crate::route_handlers::resume::pdf_handler::export_resume_pdf_handler,
         crate::markdown_handler::import_resume_markdown,
         crate::markdown_handler::import_resume_markdown_into,
         crate::markdown_handler::validate_resume_markdown,

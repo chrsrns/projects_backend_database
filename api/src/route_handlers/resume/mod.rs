@@ -24,6 +24,7 @@ pub mod education_handler;
 pub mod frameworks_handler;
 pub mod languages_handler;
 pub mod markdown_handler;
+pub mod pdf_handler;
 pub mod portfolio_projects_handler;
 pub mod resume_handler;
 pub mod revision_handler;

@@ -36,14 +36,7 @@ fn sample_markdown() -> String {
 }
 
 fn create_full_resume(fixture: &mut support::Fixture, lock_key: i64) -> (uuid::Uuid, String) {
-    let unique_email = format!(
-        "markdown.user.{}.{}@example.com",
-        lock_key,
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis()
-    );
+    let unique_email = support::unique_email(&format!("markdown.user.{lock_key}"));
 
     let new_resume_json = serde_json::json!({
         "name": "John Doe",

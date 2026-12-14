@@ -5,5 +5,7 @@ pub enum ApplicationError {
     NotFound(String),
     Conflict(String),
     BadRequest(String),
+    ServiceUnavailable,
+    UnprocessableEntity(String),
     Internal(String),
 }

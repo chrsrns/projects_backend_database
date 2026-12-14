@@ -176,6 +176,7 @@ pub fn build_rocket_with_llm_client(
                 revision_handler::revision_diff_handler,
                 revision_handler::restore_revision_handler,
                 markdown_handler::export_resume_markdown,
+                pdf_handler::export_resume_pdf_handler,
                 markdown_handler::import_resume_markdown,
                 markdown_handler::import_resume_markdown_into,
                 markdown_handler::validate_resume_markdown,

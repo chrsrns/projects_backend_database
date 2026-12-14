@@ -91,7 +91,36 @@ Markdown bodies are accepted as `text/markdown` up to 1 MiB (larger payloads get
 - **POST** `/api/resume/convert/markdown` — convert Markdown to a resume document (anonymous, no database access). `200` with `Response<ResumeDocumentEnvelope>`: `{body: {schema_version, generator, document}}`; `400` on invalid Markdown.
 - **GET** `/api/resume/document-schema` — OpenAPI 3.0 components fragment for `ResumeDocument` (anonymous), used by external consumers such as renderers.
 
-The resume document contract lives in `shared::resume_document`. `schema_version` is `1`; it is bumped only on breaking shape changes.
+The resume document contract lives in `shared::resume_document`. `schema_version` is `2`; it is bumped only on breaking shape changes.
+
+### PDF resume endpoint
+
+- **GET** `/api/resume/{id}/export/pdf` — export a resume as a PDF attachment. Public and unlisted resumes are anonymous; private resumes need owner auth. The route is read-only: it creates no revision, publishes no realtime event, and writes no resume state. Optional query params `print_projects` and `print_experiences` (positive integers) cap portfolio projects and work experiences in print output, matching the css-resume print-cap query parameters; invalid values answer `400`. When the resume content exceeds one print page the renderer refuses to clip it and the route answers `422` — retry with tighter print caps.
+
+PDF rendering is delegated to the `css-resume` renderer so the download uses that project's normal print layout rather than a second backend template. Configure `CSS_RESUME_RENDERER_PATH` with the path to `scripts/render-pdf.js` in a schema-v2-capable `css-resume` checkout. Relative paths resolve against the backend process working directory. A missing or invalid path is detected when a PDF request arrives and answers `503`; it does not prevent the API from starting.
+
+The renderer host needs Node.js and the pinned Playwright Chromium revision:
+
+```bash
+cd /path/to/css-resume
+npm install
+npx playwright-core install chromium
+```
+
+The backend invokes `node <CSS_RESUME_RENDERER_PATH> --json <input.json> --out <output.pdf>` once per accepted render, appending `--print-projects N` / `--print-experiences N` only when the caller passed the corresponding cap. Renderer `exit 69` means the renderer runtime or browser is unavailable and maps to `503`; renderer `exit 70` means print layout overflow and maps to `422`; other render failures map to `500`. The post-spawn render timeout is 60 seconds. One render is in flight at a time with at most 4 waiting requests; a request arriving when those waiting slots are full receives an immediate `503`. Profile image fetching adds at most 40 seconds per render (4 redirect-chain requests with a 10 second per-hop budget), so worst-case latency for an accepted request is about 500 seconds.
+
+Renderer input is written to a fresh private temporary directory for each invocation. Renderer stdout and stderr are discarded, child-process environment variables are limited to an explicit allowlist, and no auth tokens, database credentials, or API secrets are supplied to the renderer or browser. The renderer network contract allows only its local origin and `data:` URLs. Output is accepted only when it begins with `%PDF-` and is at most 32 MiB.
+
+The profile image is the one exception to remote-image omission, handled server-side rather than by the browser. A stored `profile_image_url` is classified on its trimmed form: absolute `https:` URLs are fetched by the backend and embedded as `data:` URLs in the renderer input; `data:` URLs and renderer-relative paths (for example `img/profile.jpg`, resolved against the renderer local origin) pass through verbatim; anything else — `http:`, other schemes, protocol-relative or backslash-leading values — is dropped from the PDF input silently. The server-side fetch is hardened against SSRF: port 443 only, no userinfo, at most 3 redirects with every hop revalidated, DNS answers pinned for the connection and fail-closed when any candidate is a loopback, private, link-local, CGNAT, multicast, or other special-use address — including IPv4 embedded in IPv6-mapped, IPv4-compatible, NAT64, or 6to4 forms. Responses must be 2xx JPEG, PNG, or WebP with magic bytes matching the declared type, streamed with a 2 MiB cap and a 10 second per-hop budget. Every render re-fetches; nothing is cached. Any failure — DNS, connect, TLS, validation, content — silently omits the image and the PDF still renders. The fetch runs inside the render concurrency permit, so at most one image fetch is in flight and egress bandwidth stays bounded. Operators should note this means anonymous viewers of a public resume trigger backend egress to the image host chosen by the resume owner.
+
+A conditional smoke test is available when the renderer checkout and pinned Chromium are installed:
+
+```bash
+CSS_RESUME_RENDERER_PATH=/path/to/css-resume/scripts/render-pdf.js \
+  python3 scripts/pdf_renderer_smoke.py
+```
+
+The smoke test exits successfully with an explicit skip message when the renderer or browser runtime is unavailable.
 
 ## Development
 
