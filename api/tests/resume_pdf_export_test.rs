@@ -1425,3 +1425,36 @@ fn absent_profile_image_stays_null() {
     assert_eq!(response.status(), Status::Ok);
     assert_eq!(captured_profile_image(&mock), Value::Null);
 }
+
+#[test]
+fn remote_project_image_url_passes_verbatim_without_fetch() {
+    let (_guard, mock) = MockRenderer::install("success");
+    let fixture = support::Fixture::new(9_226_086);
+    let resume_id = create_resume(&fixture, "Project Image Resume", "public");
+    let project_id = create_project(&fixture, resume_id, "Proj", Some(1));
+    put_json(
+        &fixture,
+        format!("/api/portfolio_projects/{project_id}"),
+        serde_json::json!({
+            "resume_id": resume_id,
+            "project_name": "Proj",
+            "image_url": "https://attacker.example.com/beacon.png",
+            "active": true
+        }),
+    );
+
+    let response = export_pdf(&fixture, resume_id, None);
+    assert_eq!(response.status(), Status::Ok);
+    let capture = mock.capture_json();
+    let projects = capture["inputJson"]["document"]["portfolio_projects"]
+        .as_array()
+        .expect("projects array");
+    let urls: Vec<&str> = projects
+        .iter()
+        .filter_map(|p| p["image_url"].as_str())
+        .collect();
+    assert!(
+        urls.contains(&"https://attacker.example.com/beacon.png"),
+        "portfolio image urls pass verbatim for renderer-side policy; never fetched backend-side: {urls:?}"
+    );
+}
