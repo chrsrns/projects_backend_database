@@ -559,8 +559,32 @@ fn production_wiring_uses_strict_validation() {
 fn encode_data_url_emits_mime_and_base64() {
     let url = encode_data_url("image/png", &PNG_BYTES);
     assert!(url.starts_with("data:image/png;base64,"));
-    assert_eq!(
-        url,
-        "data:image/png;base64,iVBORw0KGgo="
+    assert_eq!(url, "data:image/png;base64,iVBORw0KGgo=");
+}
+
+/// Direct-egress proof (V286): even with proxy environment variables set,
+/// the per-hop client must not route through them. Correct wiring is immune
+/// to the variables; a regression dropping `no_proxy` fails this test.
+#[tokio::test]
+async fn proxy_environment_is_never_honored() {
+    let (port, root, _h) = start().await;
+    // Safety: test process env mutation. Correct no_proxy clients are
+    // unaffected by these variables, so parallel tests are undisturbed.
+    unsafe {
+        std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:1");
+        std::env::set_var("https_proxy", "http://127.0.0.1:1");
+        std::env::set_var("ALL_PROXY", "http://127.0.0.1:1");
+    }
+    let f = test_fetcher(port, root);
+    let url = Url::parse("https://img.test/p.png").unwrap();
+    let result = f.fetch(&url).await;
+    unsafe {
+        std::env::remove_var("HTTPS_PROXY");
+        std::env::remove_var("https_proxy");
+        std::env::remove_var("ALL_PROXY");
+    }
+    assert!(
+        result.is_some(),
+        "fetch succeeds with a dead proxy env set - proxies never honored"
     );
 }

@@ -146,6 +146,7 @@ dependencies = [
  "shared",
  "similar",
  "tokio",
+ "url",
  "utoipa",
  "uuid",
 ]

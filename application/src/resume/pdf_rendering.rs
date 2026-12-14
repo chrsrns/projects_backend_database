@@ -24,17 +24,33 @@ pub async fn render_document_pdf(
     print_caps: PdfPrintCaps,
 ) -> Result<Vec<u8>, ApplicationError> {
     let renderer_path = validated_renderer_path().await?;
-    render_document_prevalidated(renderer_path, envelope, print_caps, process_limiter()).await
+    let fetcher = std::sync::Arc::new(ImageFetcher::production());
+    render_document_prevalidated(
+        renderer_path,
+        envelope,
+        print_caps,
+        process_limiter(),
+        move |url| {
+            let fetcher = fetcher.clone();
+            async move { fetcher.fetch(&url).await }
+        },
+    )
+    .await
 }
 
-async fn render_document_prevalidated(
+async fn render_document_prevalidated<F, Fut>(
     renderer_path: PathBuf,
     mut envelope: ResumeDocumentEnvelope,
     print_caps: PdfPrintCaps,
     limiter: &RenderLimiter,
-) -> Result<Vec<u8>, ApplicationError> {
+    fetch: F,
+) -> Result<Vec<u8>, ApplicationError>
+where
+    F: FnOnce(url::Url) -> Fut,
+    Fut: std::future::Future<Output = Option<(String, Vec<u8>)>>,
+{
     let _permit = limiter.acquire().await?;
-    embed_profile_image(&mut envelope).await;
+    embed_profile_image(&mut envelope, fetch).await;
     let input_json = serde_json::to_vec(&envelope)
         .map_err(|err| ApplicationError::Internal(format!("PDF document encode failed: {err}")))?;
     task::spawn_blocking(move || render_pdf(&renderer_path, &input_json, &print_caps))
@@ -46,7 +62,11 @@ async fn render_document_prevalidated(
 /// Applies the disposition matrix (V287): pass-through values reach the
 /// renderer verbatim, fetchable https URLs are fetched and embedded as data
 /// URLs, and anything else — or any fetch failure — is nulled silently.
-async fn embed_profile_image(envelope: &mut ResumeDocumentEnvelope) {
+async fn embed_profile_image<F, Fut>(envelope: &mut ResumeDocumentEnvelope, fetch: F)
+where
+    F: FnOnce(url::Url) -> Fut,
+    Fut: std::future::Future<Output = Option<(String, Vec<u8>)>>,
+{
     let Some(stored) = envelope.document.resume.profile_image_url.clone() else {
         return;
     };
@@ -56,9 +76,7 @@ async fn embed_profile_image(envelope: &mut ResumeDocumentEnvelope) {
             envelope.document.resume.profile_image_url = None;
         }
         infrastructure::image_fetch::ImageDisposition::Fetch(url) => {
-            let fetcher = ImageFetcher::production();
-            envelope.document.resume.profile_image_url = fetcher
-                .fetch(&url)
+            envelope.document.resume.profile_image_url = fetch(url)
                 .await
                 .map(|(mime, bytes)| encode_data_url(&mime, &bytes));
         }
@@ -264,6 +282,7 @@ mod tests {
             test_envelope(None),
             PdfPrintCaps::default(),
             &limiter,
+            unreachable_fetch,
         )
         .await;
 
@@ -271,5 +290,155 @@ mod tests {
         assert_eq!(limiter.waiting.available_permits(), WAITING_RENDER_SLOTS);
         assert_eq!(limiter.inflight.available_permits(), INFLIGHT_RENDER_SLOTS);
         let _ = fs::remove_file(script);
+    }
+
+    async fn unreachable_fetch(_url: url::Url) -> Option<(String, Vec<u8>)> {
+        None
+    }
+
+    fn success_capture_script(script: &std::path::Path, capture: &std::path::Path) {
+        let capture = serde_json::to_string(&capture.to_string_lossy()).expect("json path");
+        fs::write(
+            script,
+            format!(
+                r#"
+const fs = require('fs');
+const argv = process.argv.slice(2);
+const inputPath = argv[argv.indexOf('--json') + 1];
+const outputPath = argv[argv.indexOf('--out') + 1];
+fs.copyFileSync(inputPath, {capture});
+fs.writeFileSync(outputPath, '%PDF-mock');
+"#
+            ),
+        )
+        .expect("write capture renderer");
+    }
+
+    fn unique_temp(prefix: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ))
+    }
+
+    #[tokio::test]
+    async fn successful_fetch_embeds_data_url_in_renderer_input() {
+        let script = unique_temp("pdf-capture-renderer.js");
+        let capture = unique_temp("pdf-capture-input.json");
+        success_capture_script(&script, &capture);
+        let limiter = RenderLimiter::new();
+
+        let result = render_document_prevalidated(
+            script.clone(),
+            test_envelope(Some("https://images.example.com/p.png")),
+            PdfPrintCaps::default(),
+            &limiter,
+            |_url| async {
+                Some((
+                    "image/png".to_string(),
+                    vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+                ))
+            },
+        )
+        .await;
+
+        assert!(result.is_ok(), "render must succeed: {result:?}");
+        let captured: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&capture).expect("captured renderer input"))
+                .expect("captured json");
+        let image = captured["document"]["resume"]["profile_image_url"]
+            .as_str()
+            .expect("embedded image url");
+        assert!(
+            image.starts_with("data:image/png;base64,"),
+            "fetch success embeds data url, got: {image}"
+        );
+        let _ = fs::remove_file(script);
+        let _ = fs::remove_file(capture);
+    }
+
+    #[tokio::test]
+    async fn failed_fetch_nulls_image_and_render_proceeds() {
+        let script = unique_temp("pdf-capture-renderer.js");
+        let capture = unique_temp("pdf-capture-input.json");
+        success_capture_script(&script, &capture);
+        let limiter = RenderLimiter::new();
+
+        let result = render_document_prevalidated(
+            script.clone(),
+            test_envelope(Some("https://images.example.com/p.png")),
+            PdfPrintCaps::default(),
+            &limiter,
+            unreachable_fetch,
+        )
+        .await;
+
+        assert!(
+            result.is_ok(),
+            "omission never fails the render: {result:?}"
+        );
+        let captured: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&capture).expect("captured renderer input"))
+                .expect("captured json");
+        assert!(
+            captured["document"]["resume"]["profile_image_url"].is_null(),
+            "fetch failure nulls the image"
+        );
+        let _ = fs::remove_file(script);
+        let _ = fs::remove_file(capture);
+    }
+
+    #[tokio::test]
+    async fn fetch_waits_for_inflight_permit() {
+        let script = unique_temp("pdf-capture-renderer.js");
+        let capture = unique_temp("pdf-capture-input.json");
+        success_capture_script(&script, &capture);
+        let limiter = RenderLimiter::new();
+        let blocker = limiter.acquire().await.expect("blocking permit");
+
+        let fetch_started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = fetch_started.clone();
+        let render = rocket::tokio::spawn({
+            let script = script.clone();
+            let limiter = limiter.clone();
+            async move {
+                render_document_prevalidated(
+                    script,
+                    test_envelope(Some("https://images.example.com/p.png")),
+                    PdfPrintCaps::default(),
+                    &limiter,
+                    move |_url| {
+                        let flag = flag.clone();
+                        async move {
+                            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                            None
+                        }
+                    },
+                )
+                .await
+            }
+        });
+
+        for _ in 0..50 {
+            rocket::tokio::task::yield_now().await;
+        }
+        assert!(
+            !fetch_started.load(std::sync::atomic::Ordering::SeqCst),
+            "fetch must not start while the inflight permit is held"
+        );
+
+        drop(blocker);
+        let result = render.await.expect("render task");
+        assert!(
+            result.is_ok(),
+            "render completes after permit release: {result:?}"
+        );
+        assert!(fetch_started.load(std::sync::atomic::Ordering::SeqCst));
+        let _ = fs::remove_file(script);
+        let _ = fs::remove_file(capture);
     }
 }
