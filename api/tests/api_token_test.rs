@@ -825,3 +825,92 @@ mod resolution {
         fixture.unblock_last_used_update(token_id);
     }
 }
+
+mod logout {
+    use super::*;
+
+    fn logout_status(
+        client: &rocket::local::blocking::Client,
+        header: Header<'static>,
+    ) -> Status {
+        client.post("/api/auth/logout").header(header).dispatch().status()
+    }
+
+    fn me_status(client: &rocket::local::blocking::Client, header: Header<'static>) -> Status {
+        client.get("/api/auth/me").header(header).dispatch().status()
+    }
+
+    #[test]
+    fn logout_with_api_token_revokes_only_that_token() {
+        let mut fixture = support::Fixture::new(9_231_020);
+        let owner = support::register_and_login(fixture.client(), "token.logout.owner");
+        fixture.track_user_id(owner.user_id);
+        fixture.track_session_id(owner.token.clone());
+
+        let (token_id, token) = support::mint_token(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            Some("logout me"),
+        );
+
+        assert_eq!(
+            logout_status(fixture.client(), support::auth_header(&token)),
+            Status::Ok,
+            "logout accepts a token credential"
+        );
+
+        assert_eq!(
+            me_status(fixture.client(), support::auth_header(&token)),
+            Status::Unauthorized,
+            "the presented token is revoked"
+        );
+        assert_eq!(
+            me_status(fixture.client(), support::auth_header(&owner.token)),
+            Status::Ok,
+            "the login session is untouched"
+        );
+
+        let request = fixture.client().get("/api/auth/tokens").header(
+            support::auth_header(&owner.token),
+        );
+        let (status, list) = dispatch_json(request);
+        assert_eq!(status, Status::Ok);
+        let revoked = list["body"]
+            .as_array()
+            .expect("token list")
+            .iter()
+            .find(|item| item["id"].as_str() == Some(token_id.to_string().as_str()))
+            .expect("revoked token row");
+        assert!(revoked["revoked_at"].as_str().is_some());
+    }
+
+    #[test]
+    fn logout_with_session_leaves_tokens_working() {
+        let mut fixture = support::Fixture::new(9_231_021);
+        let owner = support::register_and_login(fixture.client(), "token.logout.session");
+        fixture.track_user_id(owner.user_id);
+        fixture.track_session_id(owner.token.clone());
+
+        let (_, token) = support::mint_token(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            Some("survive logout"),
+        );
+
+        assert_eq!(
+            logout_status(fixture.client(), support::auth_header(&owner.token)),
+            Status::Ok
+        );
+
+        assert_eq!(
+            me_status(fixture.client(), support::auth_header(&owner.token)),
+            Status::Unauthorized,
+            "the login session is dead"
+        );
+        assert_eq!(
+            me_status(fixture.client(), support::auth_header(&token)),
+            Status::Ok,
+            "logging out must not kill automation tokens"
+        );
+    }
+}
