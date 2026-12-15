@@ -127,6 +127,39 @@ pub fn login_session(client: &Client, email: &str) -> String {
         .to_string()
 }
 
+/// Mints an API token for the caller of `auth` and returns its id and the
+/// plaintext, which the server only ever reveals in this response.
+pub fn mint_token(
+    client: &Client,
+    auth: Header<'static>,
+    label: Option<&str>,
+) -> (uuid::Uuid, String) {
+    let payload = match label {
+        Some(label) => serde_json::json!({ "label": label }),
+        None => serde_json::json!({}),
+    };
+
+    let response = client
+        .post("/api/auth/tokens")
+        .header(auth)
+        .header(ContentType::JSON)
+        .body(payload.to_string())
+        .dispatch();
+
+    assert_eq!(response.status(), Status::Created, "mint should succeed");
+
+    let body = response.into_string().expect("mint body");
+    let json: Value = serde_json::from_str(&body).expect("valid json");
+
+    let id = resume_uuid(&json["body"]["id"]);
+    let token = json["body"]["token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+
+    (id, token)
+}
+
 pub struct Fixture {
     client: Client,
     pub(crate) hub: Hub,
