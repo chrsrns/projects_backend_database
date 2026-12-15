@@ -180,7 +180,9 @@ fn token_routes_and_schemas_are_documented() {
         .and_then(|p| p.get("post"))
         .expect("token mint path");
     assert_eq!(
-        mint.get("security").and_then(|s| s.as_array()).map(|s| s.len()),
+        mint.get("security")
+            .and_then(|s| s.as_array())
+            .map(|s| s.len()),
         Some(1),
         "mint is documented as bearer-authenticated"
     );

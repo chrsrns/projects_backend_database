@@ -29,10 +29,7 @@ pub fn mint_token_handler(
 ) -> CustomJsonResult<ApiTokenMinted> {
     let minted = tokens::mint(auth.user_id, payload.into_inner())?;
 
-    Ok(Custom(
-        Status::Created,
-        Json(Response { body: minted }),
-    ))
+    Ok(Custom(Status::Created, Json(Response { body: minted })))
 }
 
 #[utoipa::path(

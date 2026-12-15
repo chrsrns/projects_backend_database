@@ -76,13 +76,15 @@ fn optional_field(value: Option<&str>) -> &str {
 /// the documented payload: no banner, no log path, no log file.
 fn run_token_command(command: TokenCommands) {
     let result = match command {
-        TokenCommands::Mint { email, label } => tokens::mint_for_email(&email, label).map(|minted| {
-            println!("id: {}", minted.id);
-            println!("token: {}", minted.token);
-            println!("created_at: {}", minted.created_at);
-            println!("expires_at: {}", minted.expires_at);
-            println!("label: {}", optional_field(minted.label.as_deref()));
-        }),
+        TokenCommands::Mint { email, label } => {
+            tokens::mint_for_email(&email, label).map(|minted| {
+                println!("id: {}", minted.id);
+                println!("token: {}", minted.token);
+                println!("created_at: {}", minted.created_at);
+                println!("expires_at: {}", minted.expires_at);
+                println!("label: {}", optional_field(minted.label.as_deref()));
+            })
+        }
         TokenCommands::List { email } => tokens::list_for_email(&email).map(|listed| {
             for token in listed {
                 println!(
@@ -91,12 +93,7 @@ fn run_token_command(command: TokenCommands) {
                     optional_field(token.label.as_deref()),
                     token.created_at,
                     token.expires_at,
-                    optional_field(
-                        token
-                            .last_used_at
-                            .map(|value| value.to_string())
-                            .as_deref()
-                    ),
+                    optional_field(token.last_used_at.map(|value| value.to_string()).as_deref()),
                     optional_field(token.revoked_at.map(|value| value.to_string()).as_deref()),
                 );
             }
@@ -350,7 +347,13 @@ mod tests {
         #[test]
         fn mint_parses_email_and_label() {
             let cli = Cli::try_parse_from([
-                "app", "token", "mint", "--email", "owner@example.com", "--label", "agent",
+                "app",
+                "token",
+                "mint",
+                "--email",
+                "owner@example.com",
+                "--label",
+                "agent",
             ])
             .unwrap_or_else(|err| panic!("mint parse failed: {}", err));
 
@@ -378,7 +381,13 @@ mod tests {
 
             let id = "0190b7e2-6c1f-7a3b-9d55-1f4c2a8b7e90";
             let cli = Cli::try_parse_from([
-                "app", "token", "revoke", "--email", "owner@example.com", "--id", id,
+                "app",
+                "token",
+                "revoke",
+                "--email",
+                "owner@example.com",
+                "--id",
+                id,
             ])
             .unwrap_or_else(|err| panic!("revoke parse failed: {}", err));
             match cli.command {
@@ -406,7 +415,13 @@ mod tests {
         #[test]
         fn revoke_rejects_a_non_uuid_id() {
             let err = Cli::try_parse_from([
-                "app", "token", "revoke", "--email", "owner@example.com", "--id", "nope",
+                "app",
+                "token",
+                "revoke",
+                "--email",
+                "owner@example.com",
+                "--id",
+                "nope",
             ])
             .err()
             .expect("uuid required");

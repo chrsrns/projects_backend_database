@@ -3,9 +3,7 @@ use serde_json::Value;
 
 mod support;
 
-fn dispatch_json(
-    request: rocket::local::blocking::LocalRequest<'_>,
-) -> (Status, Value) {
+fn dispatch_json(request: rocket::local::blocking::LocalRequest<'_>) -> (Status, Value) {
     let response = request.dispatch();
     let status = response.status();
     let body = response.into_string().unwrap_or_default();
@@ -56,7 +54,9 @@ mod rest_contract {
             "plaintext token must be a UUID"
         );
         assert!(
-            json["body"]["id"].as_str().is_some_and(|id| id.parse::<uuid::Uuid>().is_ok()),
+            json["body"]["id"]
+                .as_str()
+                .is_some_and(|id| id.parse::<uuid::Uuid>().is_ok()),
             "token id must be a UUID"
         );
         assert_eq!(json["body"]["label"].as_str(), Some("JobPilot agent"));
@@ -69,9 +69,10 @@ mod rest_contract {
             "expiry is exactly 365 days after creation"
         );
 
-        let request = fixture.client().get("/api/auth/tokens").header(
-            support::auth_header(&owner.token),
-        );
+        let request = fixture
+            .client()
+            .get("/api/auth/tokens")
+            .header(support::auth_header(&owner.token));
         let (status, list) = dispatch_json(request);
         assert_eq!(status, Status::Ok);
 
@@ -101,9 +102,10 @@ mod rest_contract {
             Some("second"),
         );
 
-        let request = fixture.client().get("/api/auth/tokens").header(
-            support::auth_header(&owner.token),
-        );
+        let request = fixture
+            .client()
+            .get("/api/auth/tokens")
+            .header(support::auth_header(&owner.token));
         let (status, list) = dispatch_json(request);
         assert_eq!(status, Status::Ok);
 
@@ -114,10 +116,7 @@ mod rest_contract {
             Some(second_id.to_string().as_str()),
             "newest token first"
         );
-        assert_eq!(
-            items[1]["id"].as_str(),
-            Some(first_id.to_string().as_str())
-        );
+        assert_eq!(items[1]["id"].as_str(), Some(first_id.to_string().as_str()));
 
         for item in items {
             for field in [
@@ -144,9 +143,10 @@ mod rest_contract {
             .dispatch();
         assert_eq!(revoke.status(), Status::NoContent);
 
-        let request = fixture.client().get("/api/auth/tokens").header(
-            support::auth_header(&owner.token),
-        );
+        let request = fixture
+            .client()
+            .get("/api/auth/tokens")
+            .header(support::auth_header(&owner.token));
         let (_, list) = dispatch_json(request);
         let items = list["body"].as_array().expect("token list");
         assert_eq!(items.len(), 2, "revoked tokens stay listed");
@@ -183,9 +183,10 @@ mod rest_contract {
             .dispatch();
         assert_eq!(first.status(), Status::NoContent);
 
-        let request = fixture.client().get("/api/auth/tokens").header(
-            support::auth_header(&owner.token),
-        );
+        let request = fixture
+            .client()
+            .get("/api/auth/tokens")
+            .header(support::auth_header(&owner.token));
         let (_, list) = dispatch_json(request);
         let revoked_at_before = list["body"][0]["revoked_at"]
             .as_str()
@@ -197,11 +198,16 @@ mod rest_contract {
             .delete(format!("/api/auth/tokens/{token_id}"))
             .header(support::auth_header(&owner.token))
             .dispatch();
-        assert_eq!(second.status(), Status::NoContent, "repeat revoke is a no-op");
-
-        let request = fixture.client().get("/api/auth/tokens").header(
-            support::auth_header(&owner.token),
+        assert_eq!(
+            second.status(),
+            Status::NoContent,
+            "repeat revoke is a no-op"
         );
+
+        let request = fixture
+            .client()
+            .get("/api/auth/tokens")
+            .header(support::auth_header(&owner.token));
         let (_, list) = dispatch_json(request);
         assert_eq!(
             list["body"][0]["revoked_at"].as_str(),
@@ -308,9 +314,10 @@ mod rest_contract {
 
         let sibling_id = support::resume_uuid(&json["body"]["id"]);
 
-        let request = fixture.client().get("/api/auth/tokens").header(
-            support::auth_header(&first_token),
-        );
+        let request = fixture
+            .client()
+            .get("/api/auth/tokens")
+            .header(support::auth_header(&first_token));
         let (status, list) = dispatch_json(request);
         assert_eq!(status, Status::Ok);
         assert_eq!(list["body"].as_array().expect("list").len(), 2);
@@ -397,15 +404,13 @@ impl WsConn {
         let runtime = rocket::tokio::runtime::Runtime::new().expect("tokio runtime");
 
         let shutdown = runtime.block_on(async move {
-            let rocket = api::build_rocket_with_hub(
-                hub,
-                shared::node_config::NodeConfig { port: 53421 },
-            )
-            .configure(
-                rocket::Config::figment()
-                    .merge(("address", "127.0.0.1"))
-                    .merge(("port", port)),
-            );
+            let rocket =
+                api::build_rocket_with_hub(hub, shared::node_config::NodeConfig { port: 53421 })
+                    .configure(
+                        rocket::Config::figment()
+                            .merge(("address", "127.0.0.1"))
+                            .merge(("port", port)),
+                    );
 
             let ignited = rocket.ignite().await.expect("ignite rocket");
             let shutdown = ignited.shutdown();
@@ -474,11 +479,12 @@ impl Drop for WsConn {
 mod resolution {
     use super::*;
 
-    fn me_status(
-        client: &rocket::local::blocking::Client,
-        header: Header<'static>,
-    ) -> Status {
-        client.get("/api/auth/me").header(header).dispatch().status()
+    fn me_status(client: &rocket::local::blocking::Client, header: Header<'static>) -> Status {
+        client
+            .get("/api/auth/me")
+            .header(header)
+            .dispatch()
+            .status()
     }
 
     #[test]
@@ -520,7 +526,11 @@ mod resolution {
             .get(format!("/api/resume/{private_id}"))
             .header(support::auth_header(&token))
             .dispatch();
-        assert_eq!(private_read.status(), Status::Ok, "owner token reads private");
+        assert_eq!(
+            private_read.status(),
+            Status::Ok,
+            "owner token reads private"
+        );
 
         let public_read = fixture
             .client()
@@ -827,15 +837,20 @@ mod resolution {
 mod logout {
     use super::*;
 
-    fn logout_status(
-        client: &rocket::local::blocking::Client,
-        header: Header<'static>,
-    ) -> Status {
-        client.post("/api/auth/logout").header(header).dispatch().status()
+    fn logout_status(client: &rocket::local::blocking::Client, header: Header<'static>) -> Status {
+        client
+            .post("/api/auth/logout")
+            .header(header)
+            .dispatch()
+            .status()
     }
 
     fn me_status(client: &rocket::local::blocking::Client, header: Header<'static>) -> Status {
-        client.get("/api/auth/me").header(header).dispatch().status()
+        client
+            .get("/api/auth/me")
+            .header(header)
+            .dispatch()
+            .status()
     }
 
     #[test]
@@ -868,9 +883,10 @@ mod logout {
             "the login session is untouched"
         );
 
-        let request = fixture.client().get("/api/auth/tokens").header(
-            support::auth_header(&owner.token),
-        );
+        let request = fixture
+            .client()
+            .get("/api/auth/tokens")
+            .header(support::auth_header(&owner.token));
         let (status, list) = dispatch_json(request);
         assert_eq!(status, Status::Ok);
         let revoked = list["body"]
@@ -941,7 +957,11 @@ mod use_cases {
         assert_eq!(minted.label.as_deref(), Some("agent"));
 
         let stored_hash = fixture.stored_token_hash(minted.id);
-        assert_eq!(stored_hash.len(), 64, "stored value is a sha-256 hex digest");
+        assert_eq!(
+            stored_hash.len(),
+            64,
+            "stored value is a sha-256 hex digest"
+        );
         assert!(
             stored_hash
                 .chars()

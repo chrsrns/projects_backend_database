@@ -152,10 +152,7 @@ pub fn mint_token(
     let json: Value = serde_json::from_str(&body).expect("valid json");
 
     let id = resume_uuid(&json["body"]["id"]);
-    let token = json["body"]["token"]
-        .as_str()
-        .expect("token")
-        .to_string();
+    let token = json["body"]["token"].as_str().expect("token").to_string();
 
     (id, token)
 }
@@ -288,10 +285,11 @@ impl Fixture {
             token_hash: String,
         }
 
-        let row: TokenHashRow = diesel::sql_query("SELECT token_hash FROM api_tokens WHERE id = $1")
-            .bind::<diesel::sql_types::Uuid, _>(id)
-            .get_result(&mut self.lock_connection)
-            .expect("stored token hash");
+        let row: TokenHashRow =
+            diesel::sql_query("SELECT token_hash FROM api_tokens WHERE id = $1")
+                .bind::<diesel::sql_types::Uuid, _>(id)
+                .get_result(&mut self.lock_connection)
+                .expect("stored token hash");
 
         row.token_hash
     }
@@ -303,10 +301,11 @@ impl Fixture {
             last_used_at: Option<chrono::NaiveDateTime>,
         }
 
-        let row: LastUsedRow = diesel::sql_query("SELECT last_used_at FROM api_tokens WHERE id = $1")
-            .bind::<diesel::sql_types::Uuid, _>(id)
-            .get_result(&mut self.lock_connection)
-            .expect("stored last_used_at");
+        let row: LastUsedRow =
+            diesel::sql_query("SELECT last_used_at FROM api_tokens WHERE id = $1")
+                .bind::<diesel::sql_types::Uuid, _>(id)
+                .get_result(&mut self.lock_connection)
+                .expect("stored last_used_at");
 
         row.last_used_at
     }
@@ -318,10 +317,11 @@ impl Fixture {
             created_at: chrono::NaiveDateTime,
         }
 
-        let row: CreatedAtRow = diesel::sql_query("SELECT created_at FROM api_tokens WHERE id = $1")
-            .bind::<diesel::sql_types::Uuid, _>(id)
-            .get_result(&mut self.lock_connection)
-            .expect("stored created_at");
+        let row: CreatedAtRow =
+            diesel::sql_query("SELECT created_at FROM api_tokens WHERE id = $1")
+                .bind::<diesel::sql_types::Uuid, _>(id)
+                .get_result(&mut self.lock_connection)
+                .expect("stored created_at");
 
         row.created_at
     }
@@ -333,10 +333,11 @@ impl Fixture {
             expires_at: chrono::NaiveDateTime,
         }
 
-        let row: ExpiresAtRow = diesel::sql_query("SELECT expires_at FROM api_tokens WHERE id = $1")
-            .bind::<diesel::sql_types::Uuid, _>(id)
-            .get_result(&mut self.lock_connection)
-            .expect("stored expires_at");
+        let row: ExpiresAtRow =
+            diesel::sql_query("SELECT expires_at FROM api_tokens WHERE id = $1")
+                .bind::<diesel::sql_types::Uuid, _>(id)
+                .get_result(&mut self.lock_connection)
+                .expect("stored expires_at");
 
         row.expires_at
     }
