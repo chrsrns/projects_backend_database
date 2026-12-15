@@ -80,9 +80,10 @@ fn run_token_command(command: TokenCommands) {
             tokens::mint_for_email(&email, label).map(|minted| {
                 println!("id: {}", minted.id);
                 println!("token: {}", minted.token);
-                println!("created_at: {}", minted.created_at);
                 println!("expires_at: {}", minted.expires_at);
-                println!("label: {}", optional_field(minted.label.as_deref()));
+                if let Some(label) = minted.label.as_deref() {
+                    println!("label: {}", label);
+                }
             })
         }
         TokenCommands::List { email } => tokens::list_for_email(&email).map(|listed| {
@@ -171,6 +172,13 @@ fn log_node_server_warning_banner(message: &str) {
 async fn main() -> Result<(), Error> {
     let cli = Cli::parse();
 
+    // The serve path initializes logging before migrations so a migration
+    // failure reaches the log file; token commands stay silent so their
+    // stdout carries only the documented payload.
+    if matches!(&cli.command, Commands::Serve { .. }) {
+        api::init_logging();
+    }
+
     infrastructure::run_migrations_once()
         .inspect_err(|e| log::error!("Failed to run database migrations: {}", e))?;
 
@@ -180,8 +188,6 @@ async fn main() -> Result<(), Error> {
             node_port,
             skip_node_run,
         } => {
-            api::init_logging();
-
             // Print version on startup
             println!(
                 "Rust Profile Management Backend v{}",
