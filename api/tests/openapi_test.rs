@@ -162,3 +162,81 @@ fn test_openapi_json_is_served() {
         );
     }
 }
+
+#[test]
+fn token_routes_and_schemas_are_documented() {
+    let rocket = api::build_rocket(shared::node_config::NodeConfig { port: 53421 });
+    let client = Client::tracked(rocket).expect("valid rocket instance");
+
+    let response = client.get("/api/openapi.json").dispatch();
+    assert_eq!(response.status(), Status::Ok);
+
+    let body = response.into_string().expect("openapi body");
+    let json: Value = serde_json::from_str(&body).expect("valid openapi json");
+    let paths = json.get("paths").expect("paths");
+
+    let mint = paths
+        .get("/auth/tokens")
+        .and_then(|p| p.get("post"))
+        .expect("token mint path");
+    assert_eq!(
+        mint.get("security").and_then(|s| s.as_array()).map(|s| s.len()),
+        Some(1),
+        "mint is documented as bearer-authenticated"
+    );
+
+    let list = paths
+        .get("/auth/tokens")
+        .and_then(|p| p.get("get"))
+        .expect("token list path");
+    assert!(list.get("responses").is_some());
+
+    let revoke = paths
+        .get("/auth/tokens/{id}")
+        .and_then(|p| p.get("delete"))
+        .expect("token revoke path");
+    let revoke_responses = revoke.get("responses").expect("revoke responses");
+    for status in ["204", "401", "404", "422"] {
+        assert!(
+            revoke_responses.get(status).is_some(),
+            "revoke documents {status}"
+        );
+    }
+
+    let schemas = json
+        .get("components")
+        .and_then(|c| c.get("schemas"))
+        .expect("schemas");
+
+    for schema_name in [
+        "ApiTokenMinted",
+        "ApiTokenSummary",
+        "NewApiTokenRequest",
+        "Response_ApiTokenMinted",
+        "Response_Vec_ApiTokenSummary",
+    ] {
+        assert!(
+            schemas.get(schema_name).is_some(),
+            "expected {schema_name} in OpenAPI schemas"
+        );
+    }
+
+    let summary = schemas
+        .get("ApiTokenSummary")
+        .and_then(|s| s.get("properties"))
+        .expect("summary properties");
+    assert!(
+        summary.get("token").is_none(),
+        "the summary schema must not expose a plaintext field"
+    );
+    for field in [
+        "id",
+        "label",
+        "created_at",
+        "expires_at",
+        "last_used_at",
+        "revoked_at",
+    ] {
+        assert!(summary.get(field).is_some(), "summary carries {field}");
+    }
+}
