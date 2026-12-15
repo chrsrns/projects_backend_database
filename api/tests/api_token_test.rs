@@ -28,13 +28,11 @@ fn mint_with(
 
 mod rest_contract {
     use super::*;
-    use chrono::{DateTime, NaiveDateTime};
+    use chrono::NaiveDateTime;
 
     fn parse_timestamp(value: &Value) -> NaiveDateTime {
         let raw = value.as_str().expect("timestamp string");
-        DateTime::parse_from_rfc3339(raw)
-            .expect("rfc3339 timestamp")
-            .naive_utc()
+        NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f").expect("naive timestamp")
     }
 
     #[test]
