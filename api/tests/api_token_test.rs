@@ -1020,3 +1020,48 @@ mod use_cases {
         ));
     }
 }
+
+mod cli_support {
+    use super::*;
+    use application::auth::tokens;
+    use application::error::ApplicationError;
+    use domain::models::NewApiTokenRequest;
+
+    #[test]
+    fn mint_for_email_unknown_email_is_not_found() {
+        let _fixture = support::Fixture::new(9_231_040);
+
+        let err = tokens::mint_for_email("nobody@example.com", None)
+            .err()
+            .expect("unknown email");
+        assert!(
+            matches!(err, ApplicationError::NotFound(_)),
+            "an unknown email is a not-found, not an internal error"
+        );
+    }
+
+    #[test]
+    fn revoke_for_email_rejects_other_owner() {
+        let mut fixture = support::Fixture::new(9_231_041);
+        let owner = support::register_and_login(fixture.client(), "token.cli.owner");
+        fixture.track_user_id(owner.user_id);
+        fixture.track_session_id(owner.token.clone());
+        let other = support::register_and_login(fixture.client(), "token.cli.other");
+        fixture.track_user_id(other.user_id);
+        fixture.track_session_id(other.token.clone());
+
+        let minted = tokens::mint(owner.user_id, NewApiTokenRequest { label: None })
+            .expect("mint for owner");
+
+        assert!(matches!(
+            tokens::revoke_for_email(&other.email, minted.id),
+            Err(ApplicationError::NotFound(_))
+        ));
+
+        tokens::revoke_for_email(&owner.email, minted.id).expect("owner revokes own token");
+
+        let listed = tokens::list_for_email(&owner.email).expect("list by email");
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].revoked_at.is_some());
+    }
+}

@@ -2408,12 +2408,14 @@ name = "projects_backend_database"
 version = "0.5.0"
 dependencies = [
  "api",
+ "application",
  "clap",
  "infrastructure",
  "log",
  "rand 0.10.3",
  "rocket",
  "shared",
+ "uuid",
 ]
 
 [[package]]
