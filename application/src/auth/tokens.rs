@@ -5,6 +5,7 @@ use infrastructure::establish_connection;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::auth::me::{Credential, CredentialKind, CredentialLookup};
 use crate::error::ApplicationError;
 
 /// Long-lived by design: an unattended agent re-mints once a year instead of
@@ -135,6 +136,52 @@ pub fn revoke_by_id(token_id: Uuid) -> Result<(), ApplicationError> {
     .map_err(database_error)?;
 
     Ok(())
+}
+
+/// Resolves a bearer against the token table. Only the digest is compared, so
+/// the plaintext never has to exist outside the mint response.
+pub fn resolve_api_token(token: Uuid) -> CredentialLookup {
+    use domain::schema::api_tokens::dsl as tokens;
+
+    let digest = hash_token(&token.to_string());
+
+    let found: Result<Option<(Uuid, i32)>, diesel::result::Error> = tokens::api_tokens
+        .filter(tokens::token_hash.eq(&digest))
+        .filter(tokens::revoked_at.is_null())
+        .filter(tokens::expires_at.gt(Utc::now().naive_utc()))
+        .select((tokens::id, tokens::user_id))
+        .first(&mut establish_connection())
+        .optional();
+
+    match found {
+        Ok(Some((token_id, user_id))) => {
+            refresh_last_used(token_id);
+
+            CredentialLookup::Resolved(Credential {
+                user_id,
+                kind: CredentialKind::ApiToken,
+                credential_id: token_id,
+            })
+        }
+        Ok(None) => CredentialLookup::Absent,
+        Err(_) => CredentialLookup::Failed,
+    }
+}
+
+/// Records use at most once per hour per token. The condition lives in the
+/// statement, so concurrent first uses cannot both write, and a failure here
+/// is logged rather than failing the request the credential already passed.
+fn refresh_last_used(token_id: Uuid) {
+    let result = diesel::sql_query(
+        "UPDATE api_tokens SET last_used_at = now() AT TIME ZONE 'UTC' \
+         WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() AT TIME ZONE 'UTC' - interval '1 hour')",
+    )
+    .bind::<diesel::sql_types::Uuid, _>(token_id)
+    .execute(&mut establish_connection());
+
+    if let Err(err) = result {
+        log::warn!("Failed to refresh api token last_used_at: {}", err);
+    }
 }
 
 fn user_id_by_email(email: &str) -> Result<i32, ApplicationError> {

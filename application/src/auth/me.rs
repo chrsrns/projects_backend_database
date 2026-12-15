@@ -35,6 +35,48 @@ pub fn resolve_session(session_id: Uuid) -> SessionLookup {
     classify_session_lookup(resolve_session_user_id(session_id))
 }
 
+/// Which kind of bearer authenticated a request. The distinction exists so a
+/// logout can terminate exactly the credential that was presented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialKind {
+    Session,
+    ApiToken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Credential {
+    pub user_id: i32,
+    pub kind: CredentialKind,
+    pub credential_id: Uuid,
+}
+
+/// Outcome of resolving a bearer across both credential tables.
+///
+/// Same trichotomy as [`SessionLookup`], widened to carry which credential
+/// matched. `Failed` keeps its meaning: the lookup could not run, which is
+/// never the same answer as "no such credential".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialLookup {
+    Resolved(Credential),
+    Absent,
+    Failed,
+}
+
+/// Resolves a bearer: login sessions first, API tokens only when the session
+/// lookup came back empty. A failed session lookup short-circuits to `Failed`
+/// rather than falling through to the token table.
+pub fn resolve_credential(token: Uuid) -> CredentialLookup {
+    match resolve_session_user_id(token) {
+        Ok(Some(user_id)) => CredentialLookup::Resolved(Credential {
+            user_id,
+            kind: CredentialKind::Session,
+            credential_id: token,
+        }),
+        Ok(None) => crate::auth::tokens::resolve_api_token(token),
+        Err(_) => CredentialLookup::Failed,
+    }
+}
+
 pub fn resolve_session_user_id(session_id: Uuid) -> Result<Option<i32>, diesel::result::Error> {
     use domain::schema::sessions::dsl::*;
 

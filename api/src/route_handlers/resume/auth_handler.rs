@@ -77,7 +77,7 @@ pub fn me_handler(auth: crate::auth::AuthSession) -> UnauthorizedJsonResult<User
 )]
 #[post("/auth/logout")]
 pub fn logout_handler(auth: crate::auth::AuthSession) -> UnauthorizedJsonResult<String> {
-    match logout::logout(auth.session_id) {
+    match logout::logout(auth.credential_id) {
         Ok(()) => Ok(Json(Response {
             body: "Logged out".to_string(),
         })),
