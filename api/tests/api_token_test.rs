@@ -468,6 +468,13 @@ impl WsConn {
             .expect("expected a websocket frame");
         serde_json::from_str(&raw).expect("valid frame json")
     }
+
+    /// Waits for a frame with a short timeout so a caller can retry the
+    /// publishing mutation while the subscription is still being registered.
+    fn try_frame(&self, within: std::time::Duration) -> Option<Value> {
+        let raw = self.frames.recv_timeout(within).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
 }
 
 impl Drop for WsConn {
@@ -711,41 +718,54 @@ mod resolution {
             "token": token
         }));
 
-        let update = serde_json::json!({ "location": "Updated once" });
-        let response = fixture
-            .client()
-            .put(format!("/api/resume/{resume_id}"))
-            .header(support::auth_header(&owner.token))
-            .header(ContentType::JSON)
-            .body(update.to_string())
-            .dispatch();
-        assert_eq!(response.status(), Status::Ok);
-
-        let frame = ws.next_frame();
+        let frame = publish_until_frame(&ws, &mut fixture, &owner.token, resume_id, "Updated once");
         assert_eq!(frame["type"], "resume.changed", "owner token subscribes");
 
-        let revoke = fixture
+        let revoke_status = fixture
             .client()
             .delete(format!("/api/auth/tokens/{token_id}"))
             .header(support::auth_header(&owner.token))
-            .dispatch();
-        assert_eq!(revoke.status(), Status::NoContent);
+            .dispatch()
+            .status();
+        assert_eq!(revoke_status, Status::NoContent);
 
-        let update = serde_json::json!({ "location": "Updated twice" });
-        let response = fixture
-            .client()
-            .put(format!("/api/resume/{resume_id}"))
-            .header(support::auth_header(&owner.token))
-            .header(ContentType::JSON)
-            .body(update.to_string())
-            .dispatch();
-        assert_eq!(response.status(), Status::Ok);
-
-        let frame = ws.next_frame();
+        let frame =
+            publish_until_frame(&ws, &mut fixture, &owner.token, resume_id, "Updated twice");
         assert_eq!(
             frame["type"], "resume.changed",
             "a live subscription keeps delivering after its token is revoked"
         );
+    }
+
+    /// Publishes a change and returns the frame it produced. The subscribe
+    /// message is processed asynchronously, so a single publish can land
+    /// before the subscription exists; retrying keeps the test stable
+    /// without weakening what it proves.
+    fn publish_until_frame(
+        ws: &WsConn,
+        fixture: &mut support::Fixture,
+        session: &str,
+        resume_id: uuid::Uuid,
+        location: &str,
+    ) -> Value {
+        for _ in 0..5 {
+            let update = serde_json::json!({ "location": location });
+            let status = fixture
+                .client()
+                .put(format!("/api/resume/{resume_id}"))
+                .header(support::auth_header(session))
+                .header(ContentType::JSON)
+                .body(update.to_string())
+                .dispatch()
+                .status();
+            assert_eq!(status, Status::Ok);
+
+            if let Some(frame) = ws.try_frame(std::time::Duration::from_millis(700)) {
+                return frame;
+            }
+        }
+
+        panic!("expected a resume.changed frame");
     }
 
     #[test]
