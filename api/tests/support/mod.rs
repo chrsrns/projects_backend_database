@@ -254,6 +254,123 @@ impl Fixture {
 
         assert_eq!(affected, 1, "exactly one session row should be expired");
     }
+
+    /// Backdates an API token's `expires_at` so its bearer stops resolving,
+    /// while leaving the row in place.
+    pub fn expire_api_token(&mut self, id: uuid::Uuid) {
+        let affected = diesel::sql_query(
+            "UPDATE api_tokens SET expires_at = now() AT TIME ZONE 'UTC' - interval '1 hour' WHERE id = $1",
+        )
+        .bind::<diesel::sql_types::Uuid, _>(id)
+        .execute(&mut self.lock_connection)
+        .expect("expire api token");
+
+        assert_eq!(affected, 1, "exactly one api token row should be expired");
+    }
+
+    /// Pushes `last_used_at` past the hourly refresh window so the next use
+    /// has to rewrite it.
+    pub fn backdate_last_used(&mut self, id: uuid::Uuid) {
+        let affected = diesel::sql_query(
+            "UPDATE api_tokens SET last_used_at = now() AT TIME ZONE 'UTC' - interval '2 hours' WHERE id = $1",
+        )
+        .bind::<diesel::sql_types::Uuid, _>(id)
+        .execute(&mut self.lock_connection)
+        .expect("backdate api token last_used_at");
+
+        assert_eq!(affected, 1, "exactly one api token row should be backdated");
+    }
+
+    pub fn stored_token_hash(&mut self, id: uuid::Uuid) -> String {
+        #[derive(diesel::QueryableByName)]
+        struct TokenHashRow {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            token_hash: String,
+        }
+
+        let row: TokenHashRow = diesel::sql_query("SELECT token_hash FROM api_tokens WHERE id = $1")
+            .bind::<diesel::sql_types::Uuid, _>(id)
+            .get_result(&mut self.lock_connection)
+            .expect("stored token hash");
+
+        row.token_hash
+    }
+
+    pub fn stored_last_used_at(&mut self, id: uuid::Uuid) -> Option<chrono::NaiveDateTime> {
+        #[derive(diesel::QueryableByName)]
+        struct LastUsedRow {
+            #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Timestamp>)]
+            last_used_at: Option<chrono::NaiveDateTime>,
+        }
+
+        let row: LastUsedRow = diesel::sql_query("SELECT last_used_at FROM api_tokens WHERE id = $1")
+            .bind::<diesel::sql_types::Uuid, _>(id)
+            .get_result(&mut self.lock_connection)
+            .expect("stored last_used_at");
+
+        row.last_used_at
+    }
+
+    pub fn stored_created_at(&mut self, id: uuid::Uuid) -> chrono::NaiveDateTime {
+        #[derive(diesel::QueryableByName)]
+        struct CreatedAtRow {
+            #[diesel(sql_type = diesel::sql_types::Timestamp)]
+            created_at: chrono::NaiveDateTime,
+        }
+
+        let row: CreatedAtRow = diesel::sql_query("SELECT created_at FROM api_tokens WHERE id = $1")
+            .bind::<diesel::sql_types::Uuid, _>(id)
+            .get_result(&mut self.lock_connection)
+            .expect("stored created_at");
+
+        row.created_at
+    }
+
+    pub fn stored_expires_at(&mut self, id: uuid::Uuid) -> chrono::NaiveDateTime {
+        #[derive(diesel::QueryableByName)]
+        struct ExpiresAtRow {
+            #[diesel(sql_type = diesel::sql_types::Timestamp)]
+            expires_at: chrono::NaiveDateTime,
+        }
+
+        let row: ExpiresAtRow = diesel::sql_query("SELECT expires_at FROM api_tokens WHERE id = $1")
+            .bind::<diesel::sql_types::Uuid, _>(id)
+            .get_result(&mut self.lock_connection)
+            .expect("stored expires_at");
+
+        row.expires_at
+    }
+
+    /// Makes the `last_used_at` refresh for one token fail, so a test can
+    /// prove the refresh is best-effort. Scoped to `id` so other tokens in
+    /// the shared test database are untouched.
+    pub fn block_last_used_update(&mut self, id: uuid::Uuid) {
+        let trigger = format!("block_last_used_{}", id.as_simple());
+        let function = format!("block_last_used_fn_{}", id.as_simple());
+
+        diesel::sql_query(format!(
+            "CREATE OR REPLACE FUNCTION {function}() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'last_used_at blocked for test'; END; $$ LANGUAGE plpgsql"
+        ))
+        .execute(&mut self.lock_connection)
+        .expect("create blocking function");
+
+        diesel::sql_query(format!(
+            "CREATE TRIGGER {trigger} BEFORE UPDATE ON api_tokens FOR EACH ROW WHEN (OLD.id = '{}') EXECUTE FUNCTION {function}()",
+            id.as_simple()
+        ))
+        .execute(&mut self.lock_connection)
+        .expect("create blocking trigger");
+    }
+
+    pub fn unblock_last_used_update(&mut self, id: uuid::Uuid) {
+        let trigger = format!("block_last_used_{}", id.as_simple());
+        let function = format!("block_last_used_fn_{}", id.as_simple());
+
+        let _ = diesel::sql_query(format!("DROP TRIGGER IF EXISTS {trigger} ON api_tokens"))
+            .execute(&mut self.lock_connection);
+        let _ = diesel::sql_query(format!("DROP FUNCTION IF EXISTS {function}()"))
+            .execute(&mut self.lock_connection);
+    }
 }
 
 impl Drop for Fixture {

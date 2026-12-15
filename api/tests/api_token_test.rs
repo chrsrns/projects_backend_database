@@ -350,3 +350,478 @@ mod rest_contract {
         assert_eq!(revoke.status(), Status::Unauthorized);
     }
 }
+
+fn create_resume(
+    client: &rocket::local::blocking::Client,
+    auth: Header<'static>,
+    visibility: &str,
+    email_prefix: &str,
+) -> uuid::Uuid {
+    let payload = serde_json::json!({
+        "name": "Token Resume",
+        "profile_image_url": null,
+        "location": "Somewhere",
+        "email": support::unique_email(email_prefix),
+        "github_url": null,
+        "mobile_number": null,
+        "visibility": visibility
+    });
+
+    let response = client
+        .post("/api/new_resume")
+        .header(auth)
+        .header(ContentType::JSON)
+        .body(payload.to_string())
+        .dispatch();
+
+    assert_eq!(response.status(), Status::Created, "resume create");
+
+    let body = response.into_string().expect("create body");
+    let json: Value = serde_json::from_str(&body).expect("valid json");
+    support::resume_uuid(&json["body"]["id"])
+}
+
+/// A live `/api/ws` connection driven from the test thread.
+struct WsConn {
+    _runtime: rocket::tokio::runtime::Runtime,
+    shutdown: rocket::Shutdown,
+    commands: rocket::tokio::sync::mpsc::UnboundedSender<String>,
+    frames: std::sync::mpsc::Receiver<String>,
+}
+
+impl WsConn {
+    fn open(hub: api::realtime::Hub, port: u16) -> Self {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let (frame_tx, frame_rx) = std::sync::mpsc::channel::<String>();
+        let (command_tx, mut command_rx) = rocket::tokio::sync::mpsc::unbounded_channel::<String>();
+        let runtime = rocket::tokio::runtime::Runtime::new().expect("tokio runtime");
+
+        let shutdown = runtime.block_on(async move {
+            let rocket = api::build_rocket_with_hub(
+                hub,
+                shared::node_config::NodeConfig { port: 53421 },
+            )
+            .configure(
+                rocket::Config::figment()
+                    .merge(("address", "127.0.0.1"))
+                    .merge(("port", port)),
+            );
+
+            let ignited = rocket.ignite().await.expect("ignite rocket");
+            let shutdown = ignited.shutdown();
+            rocket::tokio::spawn(async move {
+                let _ = ignited.launch().await;
+            });
+
+            rocket::tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+            let ws_url = format!("ws://127.0.0.1:{}/api/ws", port);
+            let (socket, _) = tokio_tungstenite::connect_async(&ws_url)
+                .await
+                .expect("connect websocket");
+            let (mut sink, mut stream) = socket.split();
+
+            rocket::tokio::spawn(async move {
+                while let Some(text) = command_rx.recv().await {
+                    if sink.send(Message::Text(text.into())).await.is_err() {
+                        return;
+                    }
+                }
+            });
+
+            rocket::tokio::spawn(async move {
+                while let Some(Ok(message)) = stream.next().await {
+                    if let Message::Text(text) = message
+                        && frame_tx.send(text.to_string()).is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+
+            shutdown
+        });
+
+        WsConn {
+            _runtime: runtime,
+            shutdown,
+            commands: command_tx,
+            frames: frame_rx,
+        }
+    }
+
+    fn send(&self, message: Value) {
+        self.commands
+            .send(message.to_string())
+            .expect("send websocket message");
+    }
+
+    fn next_frame(&self) -> Value {
+        let raw = self
+            .frames
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("expected a websocket frame");
+        serde_json::from_str(&raw).expect("valid frame json")
+    }
+}
+
+impl Drop for WsConn {
+    fn drop(&mut self) {
+        self.shutdown.clone().notify();
+    }
+}
+
+mod resolution {
+    use super::*;
+
+    fn me_status(
+        client: &rocket::local::blocking::Client,
+        header: Header<'static>,
+    ) -> Status {
+        client.get("/api/auth/me").header(header).dispatch().status()
+    }
+
+    #[test]
+    fn minted_token_authenticates_strict_and_optional_routes() {
+        let mut fixture = support::Fixture::new(9_231_010);
+        let owner = support::register_and_login(fixture.client(), "token.auth");
+        fixture.track_user_id(owner.user_id);
+        fixture.track_session_id(owner.token.clone());
+
+        let private_id = create_resume(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            "private",
+            "token.auth.private",
+        );
+        fixture.track_resume_id(private_id);
+        let public_id = create_resume(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            "public",
+            "token.auth.public",
+        );
+        fixture.track_resume_id(public_id);
+
+        let (_, token) = support::mint_token(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            Some("agent"),
+        );
+
+        assert_eq!(
+            me_status(fixture.client(), support::auth_header(&token)),
+            Status::Ok,
+            "a minted token authenticates the strict probe route"
+        );
+
+        let private_read = fixture
+            .client()
+            .get(format!("/api/resume/{private_id}"))
+            .header(support::auth_header(&token))
+            .dispatch();
+        assert_eq!(private_read.status(), Status::Ok, "owner token reads private");
+
+        let public_read = fixture
+            .client()
+            .get(format!("/api/resume/{public_id}"))
+            .header(support::auth_header(&token))
+            .dispatch();
+        assert_eq!(public_read.status(), Status::Ok);
+    }
+
+    #[test]
+    fn garbage_uuid_bearer_is_401_on_strict_and_anonymous_on_optional() {
+        let mut fixture = support::Fixture::new(9_231_011);
+        let owner = support::register_and_login(fixture.client(), "token.garbage");
+        fixture.track_user_id(owner.user_id);
+        fixture.track_session_id(owner.token.clone());
+
+        let private_id = create_resume(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            "private",
+            "token.garbage.private",
+        );
+        fixture.track_resume_id(private_id);
+        let public_id = create_resume(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            "public",
+            "token.garbage.public",
+        );
+        fixture.track_resume_id(public_id);
+
+        let garbage = uuid::Uuid::now_v7();
+        let header = support::auth_header(&garbage.to_string());
+
+        assert_eq!(
+            me_status(fixture.client(), header.clone()),
+            Status::Unauthorized,
+            "an unknown bearer stays strict-401"
+        );
+
+        let private_read = fixture
+            .client()
+            .get(format!("/api/resume/{private_id}"))
+            .header(header.clone())
+            .dispatch();
+        assert_eq!(
+            private_read.status(),
+            Status::NotFound,
+            "an unknown bearer degrades to anonymous on read routes"
+        );
+
+        let public_read = fixture
+            .client()
+            .get(format!("/api/resume/{public_id}"))
+            .header(header)
+            .dispatch();
+        assert_eq!(public_read.status(), Status::Ok);
+    }
+
+    #[test]
+    fn revoked_and_expired_tokens_behave_like_unknown() {
+        let mut fixture = support::Fixture::new(9_231_012);
+        let owner = support::register_and_login(fixture.client(), "token.dead");
+        fixture.track_user_id(owner.user_id);
+        fixture.track_session_id(owner.token.clone());
+
+        let private_id = create_resume(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            "private",
+            "token.dead.private",
+        );
+        fixture.track_resume_id(private_id);
+        let public_id = create_resume(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            "public",
+            "token.dead.public",
+        );
+        fixture.track_resume_id(public_id);
+
+        let (revoked_id, revoked_token) = support::mint_token(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            Some("revoked"),
+        );
+        let revoke_status = fixture
+            .client()
+            .delete(format!("/api/auth/tokens/{revoked_id}"))
+            .header(support::auth_header(&owner.token))
+            .dispatch()
+            .status();
+        assert_eq!(revoke_status, Status::NoContent);
+
+        assert_eq!(
+            me_status(fixture.client(), support::auth_header(&revoked_token)),
+            Status::Unauthorized
+        );
+        let revoked_read_status = fixture
+            .client()
+            .get(format!("/api/resume/{private_id}"))
+            .header(support::auth_header(&revoked_token))
+            .dispatch()
+            .status();
+        assert_eq!(revoked_read_status, Status::NotFound);
+
+        let (expired_id, expired_token) = support::mint_token(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            Some("expired"),
+        );
+        fixture.expire_api_token(expired_id);
+
+        assert_eq!(
+            me_status(fixture.client(), support::auth_header(&expired_token)),
+            Status::Unauthorized
+        );
+        let expired_read = fixture
+            .client()
+            .get(format!("/api/resume/{private_id}"))
+            .header(support::auth_header(&expired_token))
+            .dispatch();
+        assert_eq!(expired_read.status(), Status::NotFound);
+        let expired_public = fixture
+            .client()
+            .get(format!("/api/resume/{public_id}"))
+            .header(support::auth_header(&expired_token))
+            .dispatch();
+        assert_eq!(
+            expired_public.status(),
+            Status::Ok,
+            "an expired token reads public rows as an anonymous caller"
+        );
+    }
+
+    #[test]
+    fn lowercase_bearer_prefix_authenticates() {
+        let mut fixture = support::Fixture::new(9_231_013);
+        let owner = support::register_and_login(fixture.client(), "token.lower");
+        fixture.track_user_id(owner.user_id);
+        fixture.track_session_id(owner.token.clone());
+
+        let (_, token) = support::mint_token(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            Some("lower"),
+        );
+
+        let header = Header::new("Authorization", format!("bearer {token}"));
+        assert_eq!(me_status(fixture.client(), header), Status::Ok);
+    }
+
+    #[test]
+    fn ws_subscription_survives_token_revocation() {
+        let mut fixture = support::Fixture::new(9_231_014);
+        let owner = support::register_and_login(fixture.client(), "token.ws.owner");
+        fixture.track_user_id(owner.user_id);
+        fixture.track_session_id(owner.token.clone());
+
+        let resume_id = create_resume(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            "private",
+            "token.ws.resume",
+        );
+        fixture.track_resume_id(resume_id);
+
+        let (token_id, token) = support::mint_token(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            Some("ws"),
+        );
+
+        let ws = WsConn::open(fixture.hub.clone(), 19_401);
+        ws.send(serde_json::json!({
+            "type": "subscribe",
+            "resume_id": resume_id,
+            "token": token
+        }));
+
+        let update = serde_json::json!({ "location": "Updated once" });
+        let response = fixture
+            .client()
+            .put(format!("/api/resume/{resume_id}"))
+            .header(support::auth_header(&owner.token))
+            .header(ContentType::JSON)
+            .body(update.to_string())
+            .dispatch();
+        assert_eq!(response.status(), Status::Ok);
+
+        let frame = ws.next_frame();
+        assert_eq!(frame["type"], "resume.changed", "owner token subscribes");
+
+        let revoke = fixture
+            .client()
+            .delete(format!("/api/auth/tokens/{token_id}"))
+            .header(support::auth_header(&owner.token))
+            .dispatch();
+        assert_eq!(revoke.status(), Status::NoContent);
+
+        let update = serde_json::json!({ "location": "Updated twice" });
+        let response = fixture
+            .client()
+            .put(format!("/api/resume/{resume_id}"))
+            .header(support::auth_header(&owner.token))
+            .header(ContentType::JSON)
+            .body(update.to_string())
+            .dispatch();
+        assert_eq!(response.status(), Status::Ok);
+
+        let frame = ws.next_frame();
+        assert_eq!(
+            frame["type"], "resume.changed",
+            "a live subscription keeps delivering after its token is revoked"
+        );
+    }
+
+    #[test]
+    fn non_owner_token_is_forbidden_on_private_ws() {
+        let mut fixture = support::Fixture::new(9_231_015);
+        let owner = support::register_and_login(fixture.client(), "token.ws.owner2");
+        fixture.track_user_id(owner.user_id);
+        fixture.track_session_id(owner.token.clone());
+        let other = support::register_and_login(fixture.client(), "token.ws.other");
+        fixture.track_user_id(other.user_id);
+        fixture.track_session_id(other.token.clone());
+
+        let resume_id = create_resume(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            "private",
+            "token.ws.private",
+        );
+        fixture.track_resume_id(resume_id);
+
+        let (_, other_token) = support::mint_token(
+            fixture.client(),
+            support::auth_header(&other.token),
+            Some("ws other"),
+        );
+
+        let ws = WsConn::open(fixture.hub.clone(), 19_402);
+        ws.send(serde_json::json!({
+            "type": "subscribe",
+            "resume_id": resume_id,
+            "token": other_token
+        }));
+
+        let frame = ws.next_frame();
+        assert_eq!(frame["message"], "forbidden");
+    }
+
+    #[test]
+    fn last_used_at_is_stamped_and_throttled() {
+        let mut fixture = support::Fixture::new(9_231_016);
+        let owner = support::register_and_login(fixture.client(), "token.used");
+        fixture.track_user_id(owner.user_id);
+        fixture.track_session_id(owner.token.clone());
+
+        let (token_id, token) = support::mint_token(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            Some("used"),
+        );
+        let header = support::auth_header(&token);
+
+        assert!(
+            fixture.stored_last_used_at(token_id).is_none(),
+            "a fresh token has never been used"
+        );
+
+        assert_eq!(me_status(fixture.client(), header.clone()), Status::Ok);
+        let first_use = fixture
+            .stored_last_used_at(token_id)
+            .expect("first use stamps last_used_at");
+
+        assert_eq!(me_status(fixture.client(), header.clone()), Status::Ok);
+        assert_eq!(
+            fixture.stored_last_used_at(token_id),
+            Some(first_use),
+            "an immediate second use must not rewrite last_used_at"
+        );
+
+        fixture.backdate_last_used(token_id);
+        assert_eq!(me_status(fixture.client(), header.clone()), Status::Ok);
+        let refreshed = fixture
+            .stored_last_used_at(token_id)
+            .expect("stale value is refreshed");
+        assert!(
+            refreshed > first_use,
+            "a use after the hourly window refreshes last_used_at"
+        );
+
+        fixture.block_last_used_update(token_id);
+        assert_eq!(
+            me_status(fixture.client(), header),
+            Status::Ok,
+            "a failed last_used_at refresh must not fail the request"
+        );
+        fixture.unblock_last_used_update(token_id);
+    }
+}
