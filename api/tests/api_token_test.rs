@@ -914,3 +914,111 @@ mod logout {
         );
     }
 }
+
+mod use_cases {
+    use super::*;
+    use application::auth::tokens;
+    use application::error::ApplicationError;
+    use domain::models::NewApiTokenRequest;
+
+    fn request(label: Option<&str>) -> NewApiTokenRequest {
+        NewApiTokenRequest {
+            label: label.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn mint_use_case_sets_fixed_expiry_and_hashes_token() {
+        let mut fixture = support::Fixture::new(9_231_030);
+        let owner = support::register_and_login(fixture.client(), "token.usecase.mint");
+        fixture.track_user_id(owner.user_id);
+        fixture.track_session_id(owner.token.clone());
+
+        let minted = tokens::mint(owner.user_id, request(Some("agent"))).expect("mint");
+
+        assert!(
+            minted.token.parse::<uuid::Uuid>().is_ok(),
+            "plaintext is a UUID"
+        );
+        assert_eq!(minted.label.as_deref(), Some("agent"));
+
+        let stored_hash = fixture.stored_token_hash(minted.id);
+        assert_eq!(stored_hash.len(), 64, "stored value is a sha-256 hex digest");
+        assert!(
+            stored_hash
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+            "digest is lowercase hex"
+        );
+        assert_ne!(stored_hash, minted.token, "plaintext is never stored");
+
+        let created_at = fixture.stored_created_at(minted.id);
+        let expires_at = fixture.stored_expires_at(minted.id);
+        assert_eq!(
+            (expires_at - created_at).num_days(),
+            365,
+            "expiry is exactly one year after creation"
+        );
+    }
+
+    #[test]
+    fn list_use_case_orders_newest_first() {
+        let mut fixture = support::Fixture::new(9_231_031);
+        let owner = support::register_and_login(fixture.client(), "token.usecase.list");
+        fixture.track_user_id(owner.user_id);
+        fixture.track_session_id(owner.token.clone());
+
+        let first = tokens::mint(owner.user_id, request(Some("first"))).expect("first mint");
+        let second = tokens::mint(owner.user_id, request(Some("second"))).expect("second mint");
+
+        let listed = tokens::list(owner.user_id).expect("list");
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].id, second.id, "newest first");
+        assert_eq!(listed[1].id, first.id);
+    }
+
+    #[test]
+    fn revoke_use_case_is_owner_scoped_and_idempotent() {
+        let mut fixture = support::Fixture::new(9_231_032);
+        let owner = support::register_and_login(fixture.client(), "token.usecase.owner");
+        fixture.track_user_id(owner.user_id);
+        fixture.track_session_id(owner.token.clone());
+        let other = support::register_and_login(fixture.client(), "token.usecase.other");
+        fixture.track_user_id(other.user_id);
+        fixture.track_session_id(other.token.clone());
+
+        let minted = tokens::mint(owner.user_id, request(None)).expect("mint");
+
+        tokens::revoke(owner.user_id, minted.id).expect("first revoke");
+        tokens::revoke(owner.user_id, minted.id).expect("repeat revoke is a no-op");
+
+        assert!(matches!(
+            tokens::revoke(other.user_id, minted.id),
+            Err(ApplicationError::NotFound(_))
+        ));
+        assert!(matches!(
+            tokens::revoke(owner.user_id, uuid::Uuid::now_v7()),
+            Err(ApplicationError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn label_is_trimmed_and_capped() {
+        let mut fixture = support::Fixture::new(9_231_033);
+        let owner = support::register_and_login(fixture.client(), "token.usecase.label");
+        fixture.track_user_id(owner.user_id);
+        fixture.track_session_id(owner.token.clone());
+
+        let minted = tokens::mint(owner.user_id, request(Some("  padded  "))).expect("mint");
+        assert_eq!(minted.label.as_deref(), Some("padded"), "label is trimmed");
+
+        let blank = tokens::mint(owner.user_id, request(Some("   "))).expect("mint");
+        assert!(blank.label.is_none(), "blank label normalizes to null");
+
+        let long = "x".repeat(257);
+        assert!(matches!(
+            tokens::mint(owner.user_id, request(Some(&long))),
+            Err(ApplicationError::BadRequest(_))
+        ));
+    }
+}
