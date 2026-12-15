@@ -180,7 +180,7 @@ fn refresh_last_used(token_id: Uuid) {
     .execute(&mut establish_connection());
 
     if let Err(err) = result {
-        log::warn!("Failed to refresh api token last_used_at: {}", err);
+        log::warn!("Failed to record credential use: {}", err);
     }
 }
 

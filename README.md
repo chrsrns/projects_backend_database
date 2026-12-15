@@ -45,6 +45,30 @@ A session token is an opaque UUID recorded in `sessions` with a 24-hour expiry, 
 
 The read routes that are open to anonymous callers — `GET /api/resumes`, `GET /api/resume/{id}`, the section lists, `GET /api/resume/{id}/variants`, and the Markdown export — treat a bearer they cannot resolve (expired, unknown, or malformed) as absent and answer with the anonymous response. A stale token left in the browser therefore renders public content rather than an error. `GET /api/auth/me`, the write routes, and the Markdown import routes stay strict and answer `401` for any bearer they cannot resolve. A session lookup that fails outright answers `5xx`, never `401`, so a transient database problem cannot make a client discard a session that is still valid.
 
+#### API tokens
+
+A login session expires after 24 hours, which is unusable for an unattended agent. Mint a long-lived API token once and paste it into the agent's settings; it authenticates exactly like a session and resolves through the same bearer path.
+
+```bash
+# HTTP (any authenticated client)
+curl -X POST http://localhost:8000/api/auth/tokens \
+  -H "Authorization: Bearer <session>" -H "Content-Type: application/json" \
+  -d '{"label": "JobPilot agent"}'
+# → 201 {"body": {"id": "...", "token": "<uuid>", "label": "JobPilot agent", "created_at": "...", "expires_at": "..."}}
+
+# CLI (no server needed; talks to DATABASE_URL directly)
+cargo run -- token mint --email you@example.com --label "JobPilot agent"
+cargo run -- token list --email you@example.com
+cargo run -- token revoke --email you@example.com --id <token-id>
+```
+
+- The plaintext is shown **once**, in the mint response or the `token mint` output. Only its SHA-256 digest is stored, so it cannot be recovered later; mint a new one if it is lost.
+- Expiry is fixed at **365 days** from mint. Re-mint before then and revoke the old token.
+- `GET /api/auth/tokens` lists metadata only (no plaintext), newest first, including revoked and expired rows.
+- `DELETE /api/auth/tokens/{id}` revokes; repeat revokes are no-ops. Revocation takes effect on the next request; an already-open WebSocket subscription keeps receiving events until it disconnects.
+- `POST /api/auth/logout` terminates only the credential that called it: a session logout never kills an agent token, and logging out with a token revokes that token.
+- A token carries the same authority as a login session, including minting sibling tokens. There is no "revoke all" — list and revoke each token individually if a credential leaks.
+
 ### Resume endpoints
 
 Resume bodies are returned as a flat, viewer-aware payload: every stored resume column plus `is_variant`, `base_resume_id`, `show_variant_tag` and the variant targeting fields. Whether a variant advertises itself depends on whether the caller may read its base resume, and `show_variant_tag` is only returned to the owner.
