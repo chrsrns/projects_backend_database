@@ -1,0 +1,3 @@
+DROP INDEX IF EXISTS idx_api_tokens_user_id;
+
+DROP TABLE api_tokens;
