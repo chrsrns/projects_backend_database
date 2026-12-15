@@ -598,6 +598,62 @@ mod resolution {
     }
 
     #[test]
+    fn non_owner_token_reads_a_private_resume_as_anonymous() {
+        let mut fixture = support::Fixture::new(9_231_017);
+        let owner = support::register_and_login(fixture.client(), "token.foreign.owner");
+        fixture.track_user_id(owner.user_id);
+        fixture.track_session_id(owner.token.clone());
+        let other = support::register_and_login(fixture.client(), "token.foreign.other");
+        fixture.track_user_id(other.user_id);
+        fixture.track_session_id(other.token.clone());
+
+        let private_id = create_resume(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            "private",
+            "token.foreign.private",
+        );
+        fixture.track_resume_id(private_id);
+        let public_id = create_resume(
+            fixture.client(),
+            support::auth_header(&owner.token),
+            "public",
+            "token.foreign.public",
+        );
+        fixture.track_resume_id(public_id);
+
+        let (_, other_token) = support::mint_token(
+            fixture.client(),
+            support::auth_header(&other.token),
+            Some("foreign"),
+        );
+
+        let private_status = fixture
+            .client()
+            .get(format!("/api/resume/{private_id}"))
+            .header(support::auth_header(&other_token))
+            .dispatch()
+            .status();
+        assert_eq!(
+            private_status,
+            Status::NotFound,
+            "another user's valid token reads a private resume as an anonymous caller"
+        );
+
+        let public_status = fixture
+            .client()
+            .get(format!("/api/resume/{public_id}"))
+            .header(support::auth_header(&other_token))
+            .dispatch()
+            .status();
+        assert_eq!(
+            public_status,
+            Status::Ok,
+            "the same token still widens a public read"
+        );
+    }
+
+    #[test]
     fn revoked_and_expired_tokens_behave_like_unknown() {
         let mut fixture = support::Fixture::new(9_231_012);
         let owner = support::register_and_login(fixture.client(), "token.dead");
