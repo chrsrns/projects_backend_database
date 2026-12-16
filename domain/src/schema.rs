@@ -1,6 +1,21 @@
 // @generated automatically by Diesel CLI.
 
 diesel::table! {
+    api_tokens (id) {
+        id -> Uuid,
+        #[max_length = 64]
+        token_hash -> Varchar,
+        user_id -> Int4,
+        #[max_length = 255]
+        label -> Nullable<Varchar>,
+        created_at -> Timestamp,
+        expires_at -> Timestamp,
+        last_used_at -> Nullable<Timestamp>,
+        revoked_at -> Nullable<Timestamp>,
+    }
+}
+
+diesel::table! {
     education (id) {
         id -> Int4,
         #[max_length = 100]
@@ -217,6 +232,7 @@ diesel::table! {
     }
 }
 
+diesel::joinable!(api_tokens -> users (user_id));
 diesel::joinable!(education -> resumes (resume_id));
 diesel::joinable!(education_key_points -> education (education_id));
 diesel::joinable!(frameworks -> languages (language_id));
@@ -233,6 +249,7 @@ diesel::joinable!(work_experience_key_points -> work_experiences (work_experienc
 diesel::joinable!(work_experiences -> resumes (resume_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
+    api_tokens,
     education,
     education_key_points,
     frameworks,

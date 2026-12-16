@@ -9,12 +9,14 @@ frontend_resume_editor_svelte = ["api/frontend_resume_editor_svelte"]
 
 [dependencies]
 api = { path = "./api" }
+application = { path = "./application" }
 infrastructure = { path = "./infrastructure" }
 shared = { path = "./shared" }
 clap = { version = "4.5.23", features = ["derive", "cargo"] }
 rand = "0.10.0"
 rocket = { version = "0.5.1" }
 log = "0.4.28"
+uuid = { version = "1.18.1", features = ["v4", "v7"] }
 
 [workspace]
 members = ["api", "domain", "infrastructure", "application", "shared", "api_playground"]

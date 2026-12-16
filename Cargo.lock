@@ -139,10 +139,12 @@ dependencies = [
  "diesel",
  "domain",
  "infrastructure",
+ "log",
  "rand_core 0.6.4",
  "rocket",
  "serde",
  "serde_json",
+ "sha2",
  "shared",
  "similar",
  "tokio",
@@ -2406,12 +2408,14 @@ name = "projects_backend_database"
 version = "0.5.0"
 dependencies = [
  "api",
+ "application",
  "clap",
  "infrastructure",
  "log",
  "rand 0.10.3",
  "rocket",
  "shared",
+ "uuid",
 ]
 
 [[package]]

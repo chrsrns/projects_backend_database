@@ -1,3 +1,5 @@
+use application::auth::tokens;
+use application::error::ApplicationError;
 use clap::{Parser, Subcommand};
 use shared::node_config::NodeConfig;
 use std::{
@@ -8,6 +10,7 @@ use std::{
     thread,
     time::Duration,
 };
+use uuid::Uuid;
 
 #[derive(Parser)]
 #[command(author, version, about)]
@@ -26,6 +29,85 @@ enum Commands {
         #[arg(long = "skip-node-run", short = 's', default_value_t = false)]
         skip_node_run: bool,
     },
+    Token {
+        #[command(subcommand)]
+        command: TokenCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum TokenCommands {
+    Mint {
+        #[arg(long)]
+        email: String,
+        #[arg(long)]
+        label: Option<String>,
+    },
+    List {
+        #[arg(long)]
+        email: String,
+    },
+    Revoke {
+        #[arg(long)]
+        email: String,
+        #[arg(long)]
+        id: Uuid,
+    },
+}
+
+fn describe_error(err: &ApplicationError) -> String {
+    match err {
+        ApplicationError::NotFound(message)
+        | ApplicationError::BadRequest(message)
+        | ApplicationError::Conflict(message)
+        | ApplicationError::UnprocessableEntity(message)
+        | ApplicationError::Internal(message) => message.clone(),
+        ApplicationError::Forbidden => "Forbidden".to_string(),
+        ApplicationError::Unauthorized => "Unauthorized".to_string(),
+        ApplicationError::ServiceUnavailable => "Service unavailable".to_string(),
+    }
+}
+
+fn optional_field(value: Option<&str>) -> &str {
+    value.unwrap_or("-")
+}
+
+/// Token commands talk to the database directly, so their stdout carries only
+/// the documented payload: no banner, no log path, no log file.
+fn run_token_command(command: TokenCommands) {
+    let result = match command {
+        TokenCommands::Mint { email, label } => {
+            tokens::mint_for_email(&email, label).map(|minted| {
+                println!("id: {}", minted.id);
+                println!("token: {}", minted.token);
+                println!("expires_at: {}", minted.expires_at);
+                if let Some(label) = minted.label.as_deref() {
+                    println!("label: {}", label);
+                }
+            })
+        }
+        TokenCommands::List { email } => tokens::list_for_email(&email).map(|listed| {
+            for token in listed {
+                println!(
+                    "{}  label={}  created_at={}  expires_at={}  last_used_at={}  revoked_at={}",
+                    token.id,
+                    optional_field(token.label.as_deref()),
+                    token.created_at,
+                    token.expires_at,
+                    optional_field(token.last_used_at.map(|value| value.to_string()).as_deref()),
+                    optional_field(token.revoked_at.map(|value| value.to_string()).as_deref()),
+                );
+            }
+        }),
+        TokenCommands::Revoke { email, id } => tokens::revoke_for_email(&email, id).map(|()| {
+            println!("revoked {}", id);
+        }),
+    };
+
+    if let Err(err) = result {
+        eprintln!("{}", describe_error(&err));
+        std::process::exit(1);
+    }
 }
 
 fn resolve_node_build_dir() -> Result<PathBuf, Error> {
@@ -90,16 +172,15 @@ fn log_node_server_warning_banner(message: &str) {
 async fn main() -> Result<(), Error> {
     let cli = Cli::parse();
 
-    api::init_logging();
+    // The serve path initializes logging before migrations so a migration
+    // failure reaches the log file; token commands stay silent so their
+    // stdout carries only the documented payload.
+    if matches!(&cli.command, Commands::Serve { .. }) {
+        api::init_logging();
+    }
 
     infrastructure::run_migrations_once()
         .inspect_err(|e| log::error!("Failed to run database migrations: {}", e))?;
-
-    // Print version on startup
-    println!(
-        "Rust Profile Management Backend v{}",
-        env!("CARGO_PKG_VERSION")
-    );
 
     match cli.command {
         Commands::Serve {
@@ -107,6 +188,12 @@ async fn main() -> Result<(), Error> {
             node_port,
             skip_node_run,
         } => {
+            // Print version on startup
+            println!(
+                "Rust Profile Management Backend v{}",
+                env!("CARGO_PKG_VERSION")
+            );
+
             let rocket_port_env = std::env::var("ROCKET_PORT")
                 .ok()
                 .and_then(|p| p.parse::<u16>().ok());
@@ -249,6 +336,7 @@ async fn main() -> Result<(), Error> {
                 stderr_thread.join().unwrap();
             }
         }
+        Commands::Token { command } => run_token_command(command),
     }
 
     Ok(())
@@ -258,6 +346,97 @@ async fn main() -> Result<(), Error> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    mod token_cli {
+        use super::*;
+
+        #[test]
+        fn mint_parses_email_and_label() {
+            let cli = Cli::try_parse_from([
+                "app",
+                "token",
+                "mint",
+                "--email",
+                "owner@example.com",
+                "--label",
+                "agent",
+            ])
+            .unwrap_or_else(|err| panic!("mint parse failed: {}", err));
+
+            match cli.command {
+                Commands::Token {
+                    command: TokenCommands::Mint { email, label },
+                } => {
+                    assert_eq!(email, "owner@example.com");
+                    assert_eq!(label.as_deref(), Some("agent"));
+                }
+                _ => panic!("expected token mint"),
+            }
+        }
+
+        #[test]
+        fn list_and_revoke_parse() {
+            let cli = Cli::try_parse_from(["app", "token", "list", "--email", "owner@example.com"])
+                .unwrap_or_else(|err| panic!("list parse failed: {}", err));
+            assert!(matches!(
+                cli.command,
+                Commands::Token {
+                    command: TokenCommands::List { .. }
+                }
+            ));
+
+            let id = "0190b7e2-6c1f-7a3b-9d55-1f4c2a8b7e90";
+            let cli = Cli::try_parse_from([
+                "app",
+                "token",
+                "revoke",
+                "--email",
+                "owner@example.com",
+                "--id",
+                id,
+            ])
+            .unwrap_or_else(|err| panic!("revoke parse failed: {}", err));
+            match cli.command {
+                Commands::Token {
+                    command: TokenCommands::Revoke { email, id: parsed },
+                } => {
+                    assert_eq!(email, "owner@example.com");
+                    assert_eq!(parsed.to_string(), id);
+                }
+                _ => panic!("expected token revoke"),
+            }
+        }
+
+        #[test]
+        fn mint_requires_an_email() {
+            let err = Cli::try_parse_from(["app", "token", "mint"])
+                .err()
+                .expect("email required");
+            assert!(matches!(
+                err.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument
+            ));
+        }
+
+        #[test]
+        fn revoke_rejects_a_non_uuid_id() {
+            let err = Cli::try_parse_from([
+                "app",
+                "token",
+                "revoke",
+                "--email",
+                "owner@example.com",
+                "--id",
+                "nope",
+            ])
+            .err()
+            .expect("uuid required");
+            assert!(matches!(
+                err.kind(),
+                clap::error::ErrorKind::ValueValidation
+            ));
+        }
+    }
 
     #[test]
     fn verify_cli() {

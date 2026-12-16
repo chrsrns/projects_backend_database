@@ -3,12 +3,17 @@ use rocket::http::Status;
 use rocket::request::{FromRequest, Outcome};
 use uuid::Uuid;
 
-use application::auth::me::{SessionLookup, resolve_session};
+use application::auth::me::{CredentialKind, CredentialLookup, resolve_credential};
 
+/// A caller's bearer, resolved into the credential that carried it.
+///
+/// `credential_id` is the row id of whichever credential matched, so a logout
+/// can terminate exactly the credential that was presented.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthSession {
-    pub session_id: Uuid,
+    pub credential_id: Uuid,
     pub user_id: i32,
+    pub kind: CredentialKind,
 }
 
 #[derive(Debug, Clone)]
@@ -49,7 +54,7 @@ pub fn parse_token(token: &str) -> BearerToken {
     }
 }
 
-/// A caller's bearer resolved into a session.
+/// A caller's bearer resolved into a credential.
 ///
 /// `Anonymous` and `Failed` are kept apart on purpose. An unresolvable
 /// bearer is a normal answer that leaves the request anonymous, whereas a
@@ -64,29 +69,32 @@ pub enum SessionResolution {
 }
 
 impl SessionResolution {
-    fn from_parsed(parsed: BearerToken) -> Self {
-        let session_id = match parsed {
-            BearerToken::Parsed(session_id) => session_id,
-            BearerToken::Missing | BearerToken::Malformed => return Self::Anonymous,
-        };
-
-        match resolve_session(session_id) {
-            SessionLookup::Resolved(user_id) => Self::Authenticated(AuthSession {
-                session_id,
-                user_id,
+    fn from_lookup(lookup: CredentialLookup) -> Self {
+        match lookup {
+            CredentialLookup::Resolved(credential) => Self::Authenticated(AuthSession {
+                credential_id: credential.credential_id,
+                user_id: credential.user_id,
+                kind: credential.kind,
             }),
-            SessionLookup::Absent => Self::Anonymous,
-            SessionLookup::Failed => Self::Failed,
+            CredentialLookup::Absent => Self::Anonymous,
+            CredentialLookup::Failed => Self::Failed,
+        }
+    }
+
+    fn from_parsed(parsed: BearerToken) -> Self {
+        match parsed {
+            BearerToken::Parsed(token) => Self::from_lookup(resolve_credential(token)),
+            BearerToken::Missing | BearerToken::Malformed => Self::Anonymous,
         }
     }
 }
 
-/// Resolves an `Authorization` header value into a session.
+/// Resolves an `Authorization` header value into a credential.
 pub fn resolve_bearer(header: Option<&str>) -> SessionResolution {
     SessionResolution::from_parsed(parse_bearer_token(header))
 }
 
-/// Resolves a bare session token into a session.
+/// Resolves a bare token into a credential.
 pub fn resolve_token(token: Option<&str>) -> SessionResolution {
     SessionResolution::from_parsed(match token {
         Some(token) => parse_token(token),
@@ -98,7 +106,7 @@ pub fn resolve_token(token: Option<&str>) -> SessionResolution {
 impl<'r> FromRequest<'r> for AuthSession {
     type Error = ();
 
-    /// Strict: a route that requires a session answers 401 for every bearer
+    /// Strict: a route that requires a credential answers 401 for every bearer
     /// it cannot resolve, a failed lookup included.
     async fn from_request(req: &'r Request<'_>) -> Outcome<Self, Self::Error> {
         match resolve_bearer(req.headers().get_one("Authorization")) {
@@ -114,7 +122,7 @@ impl<'r> FromRequest<'r> for AuthSession {
 impl<'r> FromRequest<'r> for MaybeAuthSession {
     type Error = ();
 
-    /// Token-optional: a bearer that names no unexpired session reads as
+    /// Token-optional: a bearer that names no unexpired credential reads as
     /// absent, so the handler runs with anonymous semantics. A failed lookup
     /// fails closed with a 500 instead of impersonating an anonymous caller.
     async fn from_request(req: &'r Request<'_>) -> Outcome<Self, Self::Error> {
@@ -131,6 +139,7 @@ impl<'r> FromRequest<'r> for MaybeAuthSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use application::auth::me::Credential;
 
     #[test]
     fn missing_header_decodes_as_missing() {
@@ -188,5 +197,41 @@ mod tests {
     fn empty_and_absent_tokens_read_as_anonymous() {
         assert_eq!(parse_token(""), BearerToken::Malformed);
         assert_eq!(resolve_token(None), SessionResolution::Anonymous);
+    }
+
+    #[test]
+    fn a_resolved_credential_carries_its_kind_and_row_id() {
+        let credential_id = Uuid::now_v7();
+
+        let resolution = SessionResolution::from_lookup(CredentialLookup::Resolved(Credential {
+            user_id: 7,
+            kind: CredentialKind::ApiToken,
+            credential_id,
+        }));
+
+        assert_eq!(
+            resolution,
+            SessionResolution::Authenticated(AuthSession {
+                credential_id,
+                user_id: 7,
+                kind: CredentialKind::ApiToken,
+            })
+        );
+    }
+
+    #[test]
+    fn an_absent_lookup_reads_as_anonymous() {
+        assert_eq!(
+            SessionResolution::from_lookup(CredentialLookup::Absent),
+            SessionResolution::Anonymous
+        );
+    }
+
+    #[test]
+    fn a_failed_lookup_never_reads_as_anonymous() {
+        assert_eq!(
+            SessionResolution::from_lookup(CredentialLookup::Failed),
+            SessionResolution::Failed
+        );
     }
 }
